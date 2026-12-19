@@ -116,7 +116,7 @@ fn run(hub: std::sync::Arc<Hub>, rx: std::sync::mpsc::Receiver<In>, opts: Opts, 
     });
     // Lines typed into the terminal steer the model while it works.
     let h = hub.clone();
-    std::thread::spawn(move || for l in std::io::stdin().lines().map_while(Result::ok) { match l.trim() { "" => {} "stop" => h.stop(), "go on" => h.send(Event::Resume), o => match o.split_once(' ') { Some(("yes", n)) => h.send(Event::Yes(n.parse().unwrap_or(0))), Some(("no", n)) => h.send(Event::No(n.parse().unwrap_or(0))), _ => h.send(Event::Steer(o.into())) } } });
+    std::thread::spawn(move || for l in std::io::stdin().lines().map_while(Result::ok) { match l.trim() { "" => {} "stop" => h.stop("typed stop"), "go on" => h.send(Event::Resume), o => match o.split_once(' ') { Some(("yes", n)) => h.send(Event::Yes(n.parse().unwrap_or(0))), Some(("no", n)) => h.send(Event::No(n.parse().unwrap_or(0))), _ => h.send(Event::Steer(o.into())) } } });
     println!("{:#?}", Engine::new(hub, rx, os, opts).run());
 }
 
@@ -140,7 +140,7 @@ fn serve(hub: std::sync::Arc<Hub>, rx: std::sync::mpsc::Receiver<In>, opts: Opts
             if r.deliver(&v) { continue }
             let text = v["text"].as_str().unwrap_or_default().to_string();
             let id = v["id"].as_u64().unwrap_or(0) as u32;
-            match v["op"].as_str().unwrap_or("") { "task" => h.send(Event::Task(text)), "steer" => h.send(Event::Steer(text)), "stop" => h.stop(), "resume" => h.send(Event::Resume), "yes" => h.send(Event::Yes(id)), "no" => h.send(Event::No(id)), "quit" => break, _ => {} }
+            match v["op"].as_str().unwrap_or("") { "task" => h.send(Event::Task(text)), "steer" => h.send(Event::Steer(text)), "stop" => h.stop("relay: stop"), "resume" => h.send(Event::Resume), "yes" => h.send(Event::Yes(id)), "no" => h.send(Event::No(id)), "quit" => break, _ => {} }
         }
         let _ = h.tx.send(In::Quit);
     });

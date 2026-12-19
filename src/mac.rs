@@ -62,7 +62,11 @@ extern "C" fn camera(p: *const u8, w: i32, h: i32, stride: i32) {
     let src = unsafe { std::slice::from_raw_parts(p, stride * h) };
     if let Some(hub) = HUB.get() { hub.on_camera(w, h, src.chunks_exact(stride).flat_map(|r| &r[..w * 4]).copied().collect()) }
 }
-extern "C" fn user(kind: i32) { if let Some(h) = HUB.get() { if kind == 1 { h.stop() } else { h.user_input() } } }
+/// 0 is the user's own mouse or keys; anything else stops, and says which way it came.
+extern "C" fn user(kind: i32) {
+    let Some(h) = HUB.get() else { return };
+    match kind { 0 => h.user_input(), 1 => h.stop("Escape pressed twice"), 2 => h.stop("menu: Stop now"), 3 => h.stop("screen capture stopped"), 4 => h.stop("typed stop"), 5 => h.stop("menu: Quit"), 6 => h.stop("heard stop"), k => h.stop(&format!("host code {k}")) }
+}
 extern "C" fn text(s: *const c_char) {
     let (Some(h), s) = (HUB.get(), unsafe { CStr::from_ptr(s) }.to_string_lossy()) else { return };
     let (kind, rest) = s.split_once(' ').unwrap_or((&s, ""));

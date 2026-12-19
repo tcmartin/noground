@@ -84,7 +84,7 @@ pub fn listen(hub: Arc<Hub>, os: Arc<dyn Platform>, engine: &str, from: Source) 
             let ev = m.of(&v, hub.asking.load(SeqCst));
             for e in ev {
                 match &e {
-                    Event::Stop => { eprintln!("heard: stop"); os.show(json!({"hush": true})); hub.stop(); continue }
+                    Event::Stop => { eprintln!("heard: stop"); os.show(json!({"hush": true})); hub.stop("heard stop"); continue }
                     Event::Draft(_) => {}
                     Event::Commit | Event::Steer(_) | Event::Yes(_) | Event::No(_) | Event::Resume => { let t = v["final"].as_str().unwrap_or(""); eprintln!("heard: {t}"); os.show(json!({"caption": format!("\u{201C}{t}\u{201D}"), "hush": true})) }
                     _ => {}

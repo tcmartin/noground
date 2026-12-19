@@ -147,7 +147,7 @@ fn watch(hub: Arc<Hub>) -> R<()> {
     loop {
         let (src, key) = match c.wait_for_event()? { XEvent::XinputRawKeyPress(e) => (e.sourceid, Some(e.detail)), XEvent::XinputRawButtonPress(e) => (e.sourceid, None), _ => continue };
         if ours.contains(&src) { continue }
-        if key == Some(9) { if esc.is_some_and(|t| t.elapsed() < Duration::from_millis(400)) { hub.stop(); esc = None; continue } esc = Some(Instant::now()) }
+        if key == Some(9) { if esc.is_some_and(|t| t.elapsed() < Duration::from_millis(400)) { hub.stop("Escape pressed twice"); esc = None; continue } esc = Some(Instant::now()) }
         hub.user_input();
     }
 }

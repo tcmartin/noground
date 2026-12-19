@@ -24,9 +24,9 @@ pub enum In { Ev(Event), Frame, Backend(usize, u64, Out), Found(u32, Result<Opti
 
 /// The way in for everything that happens outside: new frames, the user, the models.
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
-pub struct Hub { pub ears_ready: AtomicBool, pub asking: AtomicU32, pub deaf_until: AtomicU64, pub said_stop: AtomicBool, camera: Mutex<std::collections::VecDeque<Frame>>, pub tx: Sender<In>, pub gate: Gate, frame: Mutex<(Option<Frame>, u64)>, wake: Condvar, t0: Instant, pub frames: std::sync::atomic::AtomicU64, paused: AtomicU64, told: AtomicU64 }
+pub struct Hub { pub ears_ready: AtomicBool, pub asking: AtomicU32, pub deaf_until: AtomicU64, pub said_stop: AtomicBool, pub stop_why: Mutex<Option<String>>, camera: Mutex<std::collections::VecDeque<Frame>>, pub tx: Sender<In>, pub gate: Gate, frame: Mutex<(Option<Frame>, u64)>, wake: Condvar, t0: Instant, pub frames: std::sync::atomic::AtomicU64, paused: AtomicU64, told: AtomicU64 }
 impl Hub {
-    pub fn new() -> (Arc<Hub>, Receiver<In>) { let (tx, rx) = channel(); (Arc::new(Hub { ears_ready: Default::default(), asking: Default::default(), deaf_until: Default::default(), said_stop: Default::default(), camera: Default::default(), tx, gate: Gate::default(), frame: Mutex::new((None, 0)), wake: Condvar::new(), t0: Instant::now(), frames: Default::default(), paused: Default::default(), told: Default::default() }), rx) }
+    pub fn new() -> (Arc<Hub>, Receiver<In>) { let (tx, rx) = channel(); (Arc::new(Hub { ears_ready: Default::default(), asking: Default::default(), deaf_until: Default::default(), said_stop: Default::default(), stop_why: Default::default(), camera: Default::default(), tx, gate: Gate::default(), frame: Mutex::new((None, 0)), wake: Condvar::new(), t0: Instant::now(), frames: Default::default(), paused: Default::default(), told: Default::default() }), rx) }
     pub fn now(&self) -> u64 { self.t0.elapsed().as_millis() as u64 }
     pub fn on_frame(&self, w: usize, h: usize, px: Vec<u8>) {
         let f = Frame { w, h, t: self.now(), px: Arc::new(px) };
@@ -64,7 +64,8 @@ impl Hub {
     pub fn latest(&self) -> Option<Frame> { self.frame.lock().unwrap().0.clone() }
     /// Called on the thread that sees the user's own input, so it takes effect before the scheduler even hears about it.
     pub fn user_input(&self) { self.gate.epoch.store(0, SeqCst); let _ = self.tx.send(In::Ev(Event::UserInput)); }
-    pub fn stop(&self) { self.gate.halt.store(true, SeqCst); let _ = self.tx.send(In::Ev(Event::Stop)); }
+    /// `why` goes into the run log, so a run that stops on its own says what stopped it.
+    pub fn stop(&self, why: &str) { *self.stop_why.lock().unwrap() = Some(why.into()); self.gate.halt.store(true, SeqCst); let _ = self.tx.send(In::Ev(Event::Stop)); }
     pub fn send(&self, e: Event) { let _ = self.tx.send(In::Ev(e)); }
     fn next_frame(&self, seen: u64, wait: Duration) -> Option<(Frame, u64)> {
         let g = self.frame.lock().unwrap();
@@ -144,6 +145,7 @@ impl Engine {
 
     fn feed(&mut self, e: Event) {
         if !matches!(e, Event::Tick | Event::Changed | Event::Delta(..)) { self.log(json!({"in": format!("{e:?}")})) }
+        if matches!(e, Event::Stop) { let why = self.hub.stop_why.lock().unwrap().take(); if let Some(w) = why { self.log(json!({"stop_from": w})) } }
         let now = self.hub.now();
         for f in self.state.step(e, now) { self.carry_out(f) }
         self.hub.asking.store(if let crate::sched::Mode::Confirm(id) = self.state.mode { id } else { 0 }, SeqCst);
