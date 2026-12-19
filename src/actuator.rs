@@ -4,7 +4,7 @@ use crate::{grammar::{Action, Chord}, vision::Pt};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Raw { Move(Pt, bool), Down(Pt, u8, u8), Up(Pt, u8, u8), Scroll(Pt, i32, i32), Key { chord: Chord, down: bool }, Text(String), Sleep(u64) }
+pub enum Raw { Move(Pt, bool), Down(Pt, u8, u8), Up(Pt, u8, u8), Scroll(Pt, i32, i32), Key { chord: Chord, down: bool }, Text(String), Front(String), Sleep(u64) }
 
 /// Published by the scheduler and by the thread that watches the user. An older epoch means "do not post".
 #[derive(Default)]
@@ -20,6 +20,7 @@ pub fn plan(a: &Action, pts: &[Pt], hold_ms: u64) -> Vec<Raw> {
     let click = |b: u8, n: u8| vec![Down(p, b, n), Sleep(hold_ms), Up(p, b, n)];
     let mut v = vec![];
     match a {
+        Action::Front(n) => v.push(Front(n.clone())),
         Action::Name(_) => { v.push(Move(p, false)); v.extend(click(LEFT, 1)) }
         Action::Click(_, n) => { v.push(Move(p, false)); for i in 0..*n { if i > 0 { v.push(Sleep(hold_ms)) } v.extend(click(LEFT, 1)) } }
         Action::Double(_) => { v.push(Move(p, false)); v.extend(click(LEFT, 1)); v.push(Sleep(30)); v.extend(click(LEFT, 2)) }

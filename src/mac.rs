@@ -13,6 +13,7 @@ extern "C" {
     fn ng_scroll(x: f64, y: f64, dy: i32, dx: i32);
     fn ng_key(name: *const c_char, down: bool, flags: i32);
     fn ng_text(s: *const c_char);
+    fn ng_front(name: *const c_char) -> bool;
     fn ng_probe(x: f64, y: f64, focus: bool, out: *mut c_char, len: i32);
     fn ng_pointer(x: *mut f64, y: *mut f64);
     fn ng_show(json: *const c_char);
@@ -104,6 +105,7 @@ impl Platform for Mac {
         Raw::Scroll(p, dy, dx) => ng_scroll(p.x, p.y, *dy, *dx),
         Raw::Key { chord: k, down } => ng_key(c(&k.key).as_ptr(), *down, k.cmd as i32 | (k.ctrl as i32) << 1 | (k.alt as i32) << 2 | (k.shift as i32) << 3 | (k.fun as i32) << 4),
         Raw::Text(t) => ng_text(c(t).as_ptr()),
+        Raw::Front(n) => if !ng_front(c(n).as_ptr()) { eprintln!("could not bring {n} to the front") },
         Raw::Sleep(_) => {}
     } } }
     fn probe(&self, at: Option<Pt>) -> Target {

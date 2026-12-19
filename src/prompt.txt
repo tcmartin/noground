@@ -35,6 +35,7 @@ say text          tell the user something. Keep it short.
 mark 123456 text  point something out on the user's screen
 box 123456654321 text   draw a box around something on the user's screen, with a short label
 ask text          ask the user a question and wait for the answer
+front App Name    bring that app to the front (opens it if it is not running). Use this instead of cmd+tab, which goes to whichever app was used last.
 note text         write a note to your future self
 done text         the task is finished; say what you did
 

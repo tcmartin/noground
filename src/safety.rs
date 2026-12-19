@@ -137,6 +137,8 @@ pub fn classify(a: &Action, t: &Target, p: &Policy) -> Verdict {
     if t.secure_field && match a { Type(_) => true, Keys(k) => k.iter().any(|c| c.key.len() == 1 && !c.cmd && !c.ctrl), _ => false } {
         return Verdict::Refuse("this is a password field; the user must type it".into());
     }
+    // Bringing an app forward touches nothing in it, so only the app matters, not what is under the pointer.
+    if let Front(n) = a { return if p.apps.is_empty() || p.apps.iter().any(|x| x.eq_ignore_ascii_case(n)) { Verdict::Allow } else { Verdict::Confirm(format!("bring {n} to the front")) } }
     if !p.apps.is_empty() && !t.app.is_empty() && !p.apps.iter().any(|x| x.eq_ignore_ascii_case(&t.app)) && !matches!(a, Move(_)) { return Verdict::Confirm(format!("use {}", t.app)) }
     let unnamed = t.labels.iter().all(|l| l.trim().is_empty());
     if t.silent && unnamed && matches!(a, Click(..) | Double(_) | Right(_) | Drag(_)) { return Verdict::Confirm("click here? The app did not say what this is".into()) }

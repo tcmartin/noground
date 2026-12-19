@@ -308,3 +308,12 @@ proptest! {
     let out = child_env([("CODEX_HOME".into(), "/x".into()), ("CLAUDE_CONFIG_DIR".into(), "/y".into()), ("CODEX_API_KEY".into(), "k".into())]);
     assert_eq!(out, [("CODEX_HOME".to_string(), "/x".to_string()), ("CLAUDE_CONFIG_DIR".to_string(), "/y".to_string())]);
 }
+#[test] fn bringing_an_app_forward_asks_only_outside_the_allowed_apps() {
+    let a = act("front FL Studio");
+    assert_eq!(a, Action::Front("FL Studio".into())); assert_eq!(a.encode(), "front FL Studio"); assert!(a.is_input());
+    let only = Policy { apps: vec!["fl studio".into()], strict: true };
+    assert_eq!(classify(&a, &Target { app: "Messages".into(), silent: true, ..Default::default() }, &only), Verdict::Allow, "what is under the pointer does not matter");
+    assert!(matches!(classify(&act("front Mail"), &Target::default(), &only), Verdict::Confirm(_)));
+    assert_eq!(classify(&act("front Mail"), &Target::default(), &Policy::default()), Verdict::Allow);
+    assert_eq!(noground::actuator::plan(&a, &[], 6), vec![noground::actuator::Raw::Front("FL Studio".into())]);
+}
