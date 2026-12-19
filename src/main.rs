@@ -28,6 +28,7 @@ noground proxy [ADDRESS]  answer OpenAI and Anthropic API requests with Claude C
   --hold MS         how long a click or key is held (default 6)
   --record FILE     Mac: save a video with the overlay. Linux: save overlay events, for adding to a video
   --log FILE        save every decision as JSON lines
+  --inbox FILE      also read typed commands from this file as lines are added to it, for answering from another computer
   --script FILE     replay canned replies instead of using a model (blank line between replies)
 
 While it runs: move the mouse to take over, say or type \"go on\" to hand back,
@@ -71,6 +72,10 @@ fn main() {
     if let Some(v) = f.get("voice") { std::env::set_var("NOGROUND_VOICE_COMMAND", v) }
     if let Some(c) = f.get("camera") { noground::camera::start(hub.clone(), c) }
     if f.contains_key("type") { std::env::set_var("NOGROUND_OPEN_TYPING", "1") }
+    // Lines typed into the terminal, or added to the inbox, steer the model and answer its yes/no questions.
+    let h = hub.clone();
+    std::thread::spawn(move || for l in std::io::stdin().lines().map_while(Result::ok) { command(&h, &l) });
+    if let Some(p) = f.get("inbox") { inbox(hub.clone(), p.clone()) }
     run(hub, rx, opts, task, rec, ears);
 }
 
@@ -114,9 +119,6 @@ fn run(hub: std::sync::Arc<Hub>, rx: std::sync::mpsc::Receiver<In>, opts: Opts, 
         let from = std::env::var("NOGROUND_VOICE_FILE").map_or(noground::ears::Source::Program("pw-record --rate 16000 --channels 1 --format s16 -".into()), noground::ears::Source::File);
         noground::ears::engine_command(pick).and_then(|c| noground::ears::listen(hub.clone(), os.clone(), &c, from)).map_err(|m| eprintln!("{m}; type instructions instead")).ok()
     });
-    // Lines typed into the terminal steer the model while it works.
-    let h = hub.clone();
-    std::thread::spawn(move || for l in std::io::stdin().lines().map_while(Result::ok) { match l.trim() { "" => {} "stop" => h.stop(), "go on" => h.send(Event::Resume), o => match o.split_once(' ') { Some(("yes", n)) => h.send(Event::Yes(n.parse().unwrap_or(0))), Some(("no", n)) => h.send(Event::No(n.parse().unwrap_or(0))), _ => h.send(Event::Steer(o.into())) } } });
     println!("{:#?}", Engine::new(hub, rx, os, opts).run());
 }
 
@@ -140,7 +142,7 @@ fn serve(hub: std::sync::Arc<Hub>, rx: std::sync::mpsc::Receiver<In>, opts: Opts
             if r.deliver(&v) { continue }
             let text = v["text"].as_str().unwrap_or_default().to_string();
             let id = v["id"].as_u64().unwrap_or(0) as u32;
-            match v["op"].as_str().unwrap_or("") { "task" => h.send(Event::Task(text)), "steer" => h.send(Event::Steer(text)), "stop" => h.stop(), "resume" => h.send(Event::Resume), "yes" => h.send(Event::Yes(id)), "no" => h.send(Event::No(id)), "quit" => break, _ => {} }
+            match v["op"].as_str().unwrap_or("") { "task" => h.send(Event::Task(text)), "steer" => h.send(Event::Steer(text)), "stop" => h.stop("relay: stop"), "resume" => h.send(Event::Resume), "yes" => h.send(Event::Yes(id)), "no" => h.send(Event::No(id)), "quit" => break, _ => {} }
         }
         let _ = h.tx.send(In::Quit);
     });
@@ -149,6 +151,25 @@ fn serve(hub: std::sync::Arc<Hub>, rx: std::sync::mpsc::Receiver<In>, opts: Opts
 }
 #[cfg(not(target_os = "linux"))]
 fn serve(_: std::sync::Arc<Hub>, _: std::sync::mpsc::Receiver<In>, _: Opts, _: std::sync::Arc<noground::relay::Relay>, _: Option<String>) { eprintln!("noground serve runs on Linux (X11), for example inside a sandbox"); std::process::exit(2) }
+
+fn command(h: &Hub, l: &str) {
+    match l.trim() { "" => {} "stop" => h.stop("typed stop"), "go on" => h.send(Event::Resume), o => match o.split_once(' ') {
+        Some(("yes", n)) => h.send(Event::Yes(n.trim().parse().unwrap_or(0))), Some(("no", n)) => h.send(Event::No(n.trim().parse().unwrap_or(0))), _ => h.send(Event::Steer(o.into())) } }
+}
+
+/// Starts the inbox empty, then acts on each whole line added to it.
+fn inbox(h: std::sync::Arc<Hub>, path: String) {
+    use std::io::{Read, Seek, SeekFrom};
+    if let Err(e) = std::fs::write(&path, "") { eprintln!("inbox {path}: {e}"); return }
+    std::thread::spawn(move || { let (mut at, mut part) = (0u64, String::new()); loop {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let Ok(mut file) = std::fs::File::open(&path) else { continue };
+        if file.metadata().map_or(0, |m| m.len()) < at { at = 0 }
+        let mut s = String::new();
+        if file.seek(SeekFrom::Start(at)).is_ok() && file.read_to_string(&mut s).is_ok() { at += s.len() as u64; part.push_str(&s) }
+        while let Some(i) = part.find('\n') { let l: String = part.drain(..=i).collect(); command(&h, &l) }
+    } });
+}
 
 /// Ctrl-C ends the run in an orderly way, so the log and the video are complete.
 fn on_interrupt(tx: std::sync::mpsc::Sender<In>) {

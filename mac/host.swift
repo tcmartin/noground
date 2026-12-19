@@ -37,6 +37,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate, SCRecordingOutputD
     let source = CGEventSource(stateID: .privateState)
     let q = DispatchQueue(label: "ng.frames", qos: .userInteractive)
     var recordPath = "", recordDone: (() -> Void)?
+    var restarts: [TimeInterval] = [] // when the main stream was last restarted after macOS stopped it
 
     func say(_ s: String) { s.withCString { onText($0) } }
 
@@ -50,6 +51,19 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate, SCRecordingOutputD
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { Task { do { try await self.capture() } catch { fputs("capture failed: \(error)\n", stderr); DispatchQueue.main.async { askPermissions(); exit(3) } } } }
     }
     func capture() async throws {
+        let d = try await startMain()
+        if !recordPath.isEmpty { // a second stream that keeps the overlay and the pointer, for demo videos
+            let r = SCStreamConfiguration()
+            r.width = Int(size.width * scale); r.height = Int(size.height * scale); r.minimumFrameInterval = CMTime(value: 1, timescale: 60); r.showsCursor = true
+            let rs = SCStream(filter: SCContentFilter(display: d, excludingApplications: [], exceptingWindows: []), configuration: r, delegate: self)
+            let rc = SCRecordingOutputConfiguration(); rc.outputURL = URL(fileURLWithPath: recordPath); rc.videoCodecType = .hevc; rc.outputFileType = .mov
+            let ro = SCRecordingOutput(configuration: rc, delegate: self)
+            try rs.addRecordingOutput(ro); try await rs.startCapture()
+            recorder = rs; recording = ro
+        }
+    }
+    /// The stream the model sees through: the whole main display, without our own overlay.
+    @discardableResult func startMain() async throws -> SCDisplay {
         let c = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
         let d = c.displays.first { $0.displayID == CGMainDisplayID() } ?? c.displays[0]
         let mine = c.applications.filter { $0.processID == getpid() }
@@ -62,15 +76,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate, SCRecordingOutputD
         try st.addStreamOutput(self, type: .screen, sampleHandlerQueue: q)
         try await st.startCapture()
         stream = st
-        if !recordPath.isEmpty { // a second stream that keeps the overlay and the pointer, for demo videos
-            let r = SCStreamConfiguration()
-            r.width = cfg.width; r.height = cfg.height; r.minimumFrameInterval = CMTime(value: 1, timescale: 60); r.showsCursor = true
-            let rs = SCStream(filter: SCContentFilter(display: d, excludingApplications: [], exceptingWindows: []), configuration: r, delegate: self)
-            let rc = SCRecordingOutputConfiguration(); rc.outputURL = URL(fileURLWithPath: recordPath); rc.videoCodecType = .hevc; rc.outputFileType = .mov
-            let ro = SCRecordingOutput(configuration: rc, delegate: self)
-            try rs.addRecordingOutput(ro); try await rs.startCapture()
-            recorder = rs; recording = ro
-        }
+        return d
     }
     func stream(_ s: SCStream, didOutputSampleBuffer b: CMSampleBuffer, of t: SCStreamOutputType) {
         guard t == .screen, let a = CMSampleBufferGetSampleAttachmentsArray(b, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
@@ -82,7 +88,22 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate, SCRecordingOutputD
         let nums = fields.flatMap { [$0.minX, $0.minY, $0.width, $0.height].map(Double.init) }
         nums.withUnsafeBufferPointer { b in onFrame(m.assumingMemoryBound(to: UInt8.self), Int32(CVPixelBufferGetWidth(p)), Int32(CVPixelBufferGetHeight(p)), Int32(CVPixelBufferGetBytesPerRow(p)), b.baseAddress, Int32(fields.count), hold) }
     }
-    func stream(_ s: SCStream, didStopWithError e: Error) { fputs("capture stopped: \(e)\n", stderr); onUser(1) }
+    /// macOS sometimes ends a stream on its own (SCStreamErrorDomain -3821/-3822, seen when a save panel opens).
+    /// That is not the user stopping us: start the main stream again, and give up only if it keeps failing.
+    func stream(_ s: SCStream, didStopWithError e: Error) {
+        fputs("capture stopped: \(e)\n", stderr)
+        if s === recorder { recorder = nil; recording = nil; recordDone?(); return } // lose the demo video, keep working
+        guard s === stream else { return }
+        stream = nil
+        let now = ProcessInfo.processInfo.systemUptime
+        restarts = restarts.filter { now - $0 < 60 } + [now]
+        if restarts.count > 3 { fputs("capture keeps stopping; giving up\n", stderr); onUser(3); return }
+        Task {
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            do { try await self.startMain(); fputs("capture restarted\n", stderr) }
+            catch { fputs("capture restart failed: \(error)\n", stderr); self.onUser(3) }
+        }
+    }
     func recordingOutputDidFinishRecording(_ r: SCRecordingOutput) { recordDone?() }
     func quit() {
         Secrets.me.restore()
@@ -157,8 +178,8 @@ final class Overlay: NSObject, NSTextFieldDelegate {
     }
     @objc func menuType() { typeHere() }
     @objc func menuVoice() { Voice.me.toggleFree() }
-    @objc func menuStop() { Host.me.onUser(1) }
-    @objc func menuQuit() { Host.me.onUser(1); raise(SIGINT) }
+    @objc func menuStop() { Host.me.onUser(2) }
+    @objc func menuQuit() { Host.me.onUser(5); raise(SIGINT) }
     func font(_ s: CGFloat, _ w: NSFont.Weight = .semibold) -> NSFont { NSFont.monospacedDigitSystemFont(ofSize: s, weight: w) }
     func open(on s: NSScreen) {
         H = s.frame.height; W = s.frame.width
@@ -199,6 +220,7 @@ final class Overlay: NSObject, NSTextFieldDelegate {
         if d["state"] as? String == "stopped" { Mouth.me.hush() }
         if d["state"] as? String == "stopped" { speak("Stopped", 2); closeBox() }
         if let id = d["confirm"] as? Int { askBox(d["label"] as? String ?? ""); Watcher.me.confirm = id } else if d["hud"] != nil, Watcher.me.confirm == nil { closeBox() }
+        if d["unconfirm"] != nil { closeBox() }
         if let m = d["mark"] as? [Double] { note(CGRect(x: m[0] - 22, y: H - m[1] - 22, width: 44, height: 44), d["text"] as? String ?? "", 22) }
         if let b = d["box"] as? [[Double]], b.count == 2 { note(CGRect(x: b[0][0], y: H - b[1][1], width: b[1][0] - b[0][0], height: b[1][1] - b[0][1]), d["text"] as? String ?? "", 8) }
     }
@@ -256,7 +278,7 @@ final class Voice {
         let s = raw.trimmingCharacters(in: .whitespacesAndNewlines); if s.isEmpty { return }
         let k = s.lowercased().trimmingCharacters(in: .punctuationCharacters)
         fputs("heard: \(s)\n", stderr)
-        if isStop(k) { return Host.me.onUser(1) }
+        if isStop(k) { return Host.me.onUser(4) }
         if let id = Watcher.me.confirm {
             if ["yes", "do it", "send it", "go ahead", "yeah", "yep"].contains(k) { Overlay.me.closeBox(); return Host.me.say("yes \(id)") }
             if ["no", "cancel", "don't", "nope"].contains(k) { Overlay.me.closeBox(); return Host.me.say("no \(id)") }
@@ -302,7 +324,7 @@ final class Voice {
             guard mine == self.round else { return }
             if let t = res?.bestTranscription.formattedString, t != self.heard, !t.isEmpty {
                 self.heard = t; self.changed = self.now
-                if Voice.isStop(self.fresh) { fputs("heard: \(self.fresh)\n", stderr); self.used = t; Host.me.onUser(1) } // no need to wait for a pause
+                if Voice.isStop(self.fresh) { fputs("heard: \(self.fresh)\n", stderr); self.used = t; Host.me.onUser(6) } // no need to wait for a pause
             }
             if err != nil || res?.isFinal == true, self.running, self.free { if !self.fresh.isEmpty { Voice.command(self.fresh) }; self.newRound() } // it ends by itself now and then; start again
         } }
