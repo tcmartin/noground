@@ -220,6 +220,7 @@ final class Overlay: NSObject, NSTextFieldDelegate {
         if d["state"] as? String == "stopped" { Mouth.me.hush() }
         if d["state"] as? String == "stopped" { speak("Stopped", 2); closeBox() }
         if let id = d["confirm"] as? Int { askBox(d["label"] as? String ?? ""); Watcher.me.confirm = id } else if d["hud"] != nil, Watcher.me.confirm == nil { closeBox() }
+        if d["unconfirm"] != nil { closeBox() }
         if let m = d["mark"] as? [Double] { note(CGRect(x: m[0] - 22, y: H - m[1] - 22, width: 44, height: 44), d["text"] as? String ?? "", 22) }
         if let b = d["box"] as? [[Double]], b.count == 2 { note(CGRect(x: b[0][0], y: H - b[1][1], width: b[1][0] - b[0][0], height: b[1][1] - b[0][1]), d["text"] as? String ?? "", 8) }
     }

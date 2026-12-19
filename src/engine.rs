@@ -148,7 +148,9 @@ impl Engine {
         if matches!(e, Event::Stop) { let why = self.hub.stop_why.lock().unwrap().take(); if let Some(w) = why { self.log(json!({"stop_from": w})) } }
         let now = self.hub.now();
         for f in self.state.step(e, now) { self.carry_out(f) }
-        self.hub.asking.store(if let crate::sched::Mode::Confirm(id) = self.state.mode { id } else { 0 }, SeqCst);
+        let asking = if let crate::sched::Mode::Confirm(id) = self.state.mode { id } else { 0 };
+        // Answered from somewhere other than the box itself (a typed line, the inbox): take the box down too.
+        if self.hub.asking.swap(asking, SeqCst) != 0 && asking == 0 { self.os.show(json!({"unconfirm": true})) }
     }
 
     fn on_frame(&mut self) {
@@ -245,15 +247,15 @@ impl Engine {
             }
             Effect::Check(a) => { if !a.reflex { *self.sizes.entry(self.stats.turns).or_default() += 1 } self.checks.push(a) }
             Effect::Inject(a) => self.inject(a),
-            Effect::AskConfirm(id, l) => { self.say(&format!("OK to {l}?")); self.os.show(json!({"confirm": id, "label": l})) }
+            Effect::AskConfirm(id, l) => { self.say(&format!("OK to {l}?")); eprintln!("ask {id}: OK to {l}? Answer \"yes {id}\" or \"no {id}\""); self.os.show(json!({"confirm": id, "label": l})) }
             Effect::Look(p) => self.look = self.map.to_screen(p),
             Effect::WatchUntil(p, _) => if let Some(f) = self.hub.latest() { self.until = Some((p, f, self.map.clone())) },
             Effect::Arm { epoch, action } => self.arm(epoch, action),
             Effect::Disarm => self.end_reflex(),
             Effect::Rule(a) => self.add_rule(a),
             Effect::DropRules => self.end_rules(),
-            Effect::Ask(t) => { self.os.show(json!({"ask": t})); self.say(&t) }
-            Effect::Finished(t) => { self.say(&t); self.os.show(json!({"done": t})); self.stats.finished = Some(t) }
+            Effect::Ask(t) => { eprintln!("question: {t} (answer with any line)"); self.os.show(json!({"ask": t})); self.say(&t) }
+            Effect::Finished(t) => { eprintln!("done: {t}"); self.say(&t); self.os.show(json!({"done": t})); self.stats.finished = Some(t) }
             // Not "done": the task ended because the model kept going round in circles.
             Effect::Stuck(t) => { self.say(&format!("I'm stuck: {t}")); self.os.show(json!({"stuck": t})); self.stats.finished = Some(format!("stuck: {t}")) }
             Effect::Show(a) => {
