@@ -94,6 +94,18 @@ pub struct Engine {
 /// Measured on Qwen 4: aim within 1 pixel in thousandths, off by about 160 when asked for pixels.
 pub fn prompt(kind: &Kind) -> String { if matches!(kind, Kind::Local { .. }) { include_str!("prompt_local.txt") } else { include_str!("prompt.txt") }.into() }
 
+/// The instructions for this run. Unless the user asked to be asked (`--ask`), the model is told to make the
+/// obvious choices itself instead of stopping to ask: a question nobody answers leaves the task sitting still.
+pub fn prompt_for(kind: &Kind, ask: bool) -> String {
+    let p = prompt(kind);
+    if ask { return p }
+    p.replace("If it asks for a decision, a permission or a password, use ask.",
+              "If it asks for a decision or a permission and the right choice for the task is clear, make it yourself and go on: for example, decline a permission the task does not need. Use ask only for a password, or when you truly cannot tell what the user wants.")
+     .replace("- Before anything that sends a message, posts, deletes, pays, or cannot be undone, use ask and wait, unless the user's task told you to do exactly that. The program also stops some of these on its own and asks the user.\n",
+              "- The user wants the task finished without being stopped to confirm. Do what the task asks, including sending, posting or deleting what it names. Use ask only when the task is unclear about something that cannot be undone.\n")
+     .replace("ask text  ask the user. Do this before sending, deleting or paying.", "ask text  ask the user, only when you cannot go on without them.")
+}
+
 impl Engine {
     pub fn new(hub: Arc<Hub>, rx: Receiver<In>, os: Arc<dyn Platform>, o: Opts) -> Self {
         let (act_tx, act_rx) = channel::<(Act, Vec<Raw>)>();
@@ -104,7 +116,7 @@ impl Engine {
             h.send(Event::Done(a.id));
         });
         let state = State::new(o.cfg.clone());
-        let mut system = prompt(&o.kind);
+        let mut system = prompt_for(&o.kind, o.policy.ask);
         if o.ahead && os.can_read() && !matches!(o.kind, Kind::Local { .. }) { system += include_str!("prompt_names.txt") }
         let slot = || Slot { s: None, gen: 0, warm: 0 };
         Engine { hub, rx, os, o, state, slots: Arc::new(Mutex::new([slot(), slot()])), act_tx, map: Map::layout(100, 100, Pt { x: 0.0, y: 0.0 }), guard: None, look: None, last: None, signalled: None, checks: vec![], until: None,

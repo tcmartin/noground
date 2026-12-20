@@ -328,3 +328,61 @@ proptest! {
     let out = child_env([("CODEX_HOME".into(), "/x".into()), ("CLAUDE_CONFIG_DIR".into(), "/y".into()), ("CODEX_API_KEY".into(), "k".into())]);
     assert_eq!(out, [("CODEX_HOME".to_string(), "/x".to_string()), ("CLAUDE_CONFIG_DIR".to_string(), "/y".to_string())]);
 }
+
+#[test]
+fn without_ask_the_model_is_told_to_decide_for_itself() {
+    use noground::{backend::Kind, engine::prompt_for};
+    for kind in [Kind::Claude { model: "m".into(), effort: "low".into() }, Kind::Local { url: "u".into(), model: "m".into() }] {
+        let (quiet, asking) = (prompt_for(&kind, false), prompt_for(&kind, true));
+        assert_ne!(quiet, asking, "each prompt must change when nobody wants to be asked");
+        assert!(!quiet.contains("use ask and wait"), "no waiting for a yes by default");
+        assert!(!quiet.contains("a permission or a password, use ask"), "pop-ups the task does not need are declined, not asked about");
+        assert!(!quiet.contains("Do this before sending, deleting or paying"));
+    }
+    let quiet = prompt_for(&Kind::Claude { model: "m".into(), effort: "low".into() }, false);
+    assert!(quiet.contains("Use ask only for a password"), "passwords still go to the user");
+    assert!(quiet.contains("Never type a password"));
+    assert!(prompt_for(&Kind::Claude { model: "m".into(), effort: "low".into() }, true).contains("use ask and wait"));
+}
+
+#[test]
+fn the_model_is_told_to_finish_the_whole_task() {
+    use noground::{backend::Kind, engine::prompt_for};
+    for ask in [false, true] {
+        let p = prompt_for(&Kind::Claude { model: "m".into(), effort: "low".into() }, ask);
+        assert!(p.contains("Keep going until the whole task is finished"));
+        assert!(p.contains("Write done only when nothing the user asked for is left"));
+    }
+}
+
+#[test]
+fn a_task_carries_on_by_itself_once_the_user_lets_go() {
+    use noground::sched::{Cfg, Event, Mode, State, HANDBACK};
+    let mut s = State::new(Cfg::default());
+    s.step(Event::Task("close the tabs".into()), 0);
+    assert_eq!(s.mode, Mode::Run);
+    s.step(Event::UserInput, 1000);
+    assert_eq!(s.mode, Mode::Takeover, "the user's own mouse stops noground at once");
+    s.step(Event::UserInput, 2500); // still moving
+    s.step(Event::Tick, 2500 + HANDBACK - 1);
+    assert_eq!(s.mode, Mode::Takeover, "not while the user is still using the mouse");
+    s.step(Event::Tick, 2500 + HANDBACK);
+    assert_eq!(s.mode, Mode::Run, "once the mouse and keys have been quiet, the task goes on without being told");
+    s.step(Event::Stop, 9000);
+    s.step(Event::Tick, 99000);
+    assert_eq!(s.mode, Mode::Stop, "a real stop stays stopped");
+}
+
+#[test]
+fn a_plain_wait_looks_again_soon_when_nothing_is_watching() {
+    // Seen live: replies of just `w` each left the task sitting still for 15 seconds.
+    use noground::sched::*;
+    let mut s = State::new(Cfg::default()); let mut sends = vec![];
+    let mut go = |s: &mut State, e: Event, t: Ms| { for f in s.step(e, t) { if let Effect::Send { .. } = f { sends.push(t) } } };
+    go(&mut s, Event::Task("x".into()), 0); go(&mut s, Event::Warm(0), 10);
+    go(&mut s, Event::Delta(0, b"w\n".to_vec()), 500); go(&mut s, Event::End(0, true), 520);
+    for t in (530..20_000).step_by(10) { go(&mut s, Event::Tick, t) }
+    assert!(sends.len() >= 2, "{sends:?}");
+    let gap = sends[1] - sends[0];
+    assert!(gap <= 3_050, "looked again only after {gap} ms: {sends:?}");
+}

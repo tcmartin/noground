@@ -73,7 +73,10 @@ fn apply(mut w: World, e: E) -> Result<World, String> {
     if let (E::Checked { act, fresh, verdict: Verdict::Refuse(_) }, Some((a, Phase::Checking))) = (&e, &w.s.exec) {
         if a.id == *act && a.epoch == w.s.epoch && (*fresh || a.free) && a.rule == 0 && !a.reflex && !w.allowed { w.refusals = (w.refusals + 1).min(3) }
     }
+    let (tick, was_taken) = (matches!(e, E::Tick), w.s.mode == Mode::Takeover);
     let out = w.s.step(e, w.now);
+    // The user's mouse and keys went quiet for HANDBACK, so the task carries on by itself: they no longer hold the controls.
+    if tick && was_taken && w.s.mode == Mode::Run { w.held = false }
     if ended.is_some_and(|i| w.s.slots[i].st == St::Drain) { return Err("a session that finished is still marked as busy".into()) }
     if anew { w.task = w.s.epoch } // an action from the task before this one is not this task's business
     if w.s.epoch < before { return Err("epoch went down".into()) }

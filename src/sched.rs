@@ -13,7 +13,9 @@ pub const GAP_MAX: Ms = 8000;
 pub const MURMUR: Ms = 4000;     // look at ordinary movement no more often than this
 pub const CALM: Ms = 5000;
 pub const CHECK: Ms = 1200;     // after acting, look again by now even if nothing moved: the action may not have worked
-pub const POKE: Ms = 15000;      // look again after this long even if nothing changed
+pub const HANDBACK: Ms = 2000;   // after the user's own mouse or keys go quiet this long, the task carries on by itself
+pub const POKE: Ms = 15000;      // look again after this long even if nothing changed, while rules or a reflex watch the screen
+pub const POKE_IDLE: Ms = 3000;  // ...and after this long when nothing is watching it: a plain w must not leave the task sitting still
 pub const DRAIN_MAX: Ms = 2000;  // an interrupted session must end its turn within this
 pub const RULE_MAX: Ms = 60000;  // rules stop if the model has not looked for this long
 pub const RULE_GAP: Ms = 2500;   // while rules are handling the screen, news is worth a look no more often than this
@@ -98,6 +100,8 @@ pub struct State {
     // `judged`: this turn's lines were already compared. `refused`: turns in a row where every action was refused.
     // `allowed`: one of the model's actions from this turn got through.
     wrote: Vec<Action>, prev: Vec<Action>, same: u8, calm: u8, wary: bool, judged: bool, refused: u8, allowed: bool,
+    // When the user last touched their own mouse or keys during a task.
+    user_at: Ms,
 }
 
 impl State {
@@ -106,7 +110,7 @@ impl State {
         State { mode: Mode::Idle, epoch: 1, slots: [s.clone(), s], active: 0, cfg, queue: VecDeque::new(), exec: None, armed: None, rules: vec![], memory: Memory::default(),
             held: false, drafted: None, parser: Parser::default(), next_id: 0, free: false, acted: false, ended: true, dirty: false, news: false, changed_at: 0, acted_at: 0, sent_at: 0,
             next: Next::Now, gap: GAP_MIN, got: 0, ran: 0, pending: vec![], fresh_slot: true, frame: 0, rules_from: 0, startled: None, doubted: 0,
-            wrote: vec![], prev: vec![], same: 0, calm: 0, wary: false, judged: false, refused: 0, allowed: false }
+            wrote: vec![], prev: vec![], same: 0, calm: 0, wary: false, judged: false, refused: 0, allowed: false, user_at: 0 }
     }
 
     pub fn step(&mut self, ev: Event, now: Ms) -> Vec<Effect> {
@@ -177,11 +181,13 @@ impl State {
                 self.cancel(Some(format!("USER: {t}")), now, out);
                 self.mode = Mode::Run;
             },
+            // The user's own mouse or keys: step aside at once, and carry on by ourselves once they have been still for HANDBACK.
             UserInput => if matches!(self.mode, Mode::Run | Mode::Ask | Mode::Confirm(_)) {
                 self.cancel(Some("the user took the mouse or keyboard, then handed it back".into()), now, out);
                 (self.held, self.drafted) = (false, None);
                 self.mode = Mode::Takeover;
-            },
+                self.user_at = now;
+            } else if self.mode == Mode::Takeover { self.user_at = now },
             Resume => if self.mode == Mode::Takeover { self.mode = Mode::Run; self.next = Next::Now },
             Stop => { (self.held, self.drafted) = (false, None); self.cancel(None, now, out); self.mode = Mode::Stop; self.pending.clear(); out.push(Effect::Halt(true)) }
             Yes(id) => if self.mode == Mode::Confirm(id) {
@@ -270,7 +276,8 @@ impl State {
             RuleBad { rule, why } => if let Some(i) = self.rules.iter().position(|r| r.id == rule) { self.rules.remove(i); self.pending.push(format!("a rule could not be used: {why}")); self.next = Next::Now },
             ReflexOver { epoch, fired } => if self.armed == Some(epoch) { self.armed = None; self.pending.push(format!("reflex over: fired {fired}")); self.next = Next::Now },
             Until => if matches!(self.next, Next::Until(_)) { self.next = Next::Now },
-            Tick => { if now.saturating_sub(self.sent_at) > RULE_MAX && self.drop_rules(out) { self.pending.push("your rules stopped: too long since your last look".into()); self.next = Next::Now }
+            Tick => { if self.mode == Mode::Takeover && now.saturating_sub(self.user_at) >= HANDBACK { self.mode = Mode::Run; self.next = Next::Now }
+              if now.saturating_sub(self.sent_at) > RULE_MAX && self.drop_rules(out) { self.pending.push("your rules stopped: too long since your last look".into()); self.next = Next::Now }
               for i in 0..2 {
                 let s = &self.slots[i];
                 let age = now.saturating_sub(s.since);
@@ -429,7 +436,7 @@ impl State {
             Next::Now => true,
             Next::Settle => quiet,
             // Small or ordinary movement can wait a few seconds; news cannot. Constant movement elsewhere must not hold news back.
-            Next::Change => self.acted && now.saturating_sub(self.acted_at) >= CHECK || self.news && now.saturating_sub(self.sent_at) >= (if self.rules.is_empty() { GAP_MIN } else { RULE_GAP }) || quiet && self.dirty && now.saturating_sub(self.sent_at) >= self.gap.max(MURMUR) || now.saturating_sub(self.sent_at) >= POKE,
+            Next::Change => self.acted && now.saturating_sub(self.acted_at) >= CHECK || self.news && now.saturating_sub(self.sent_at) >= (if self.rules.is_empty() { GAP_MIN } else { RULE_GAP }) || quiet && self.dirty && now.saturating_sub(self.sent_at) >= self.gap.max(MURMUR) || now.saturating_sub(self.sent_at) >= if self.rules.is_empty() && self.armed.is_none() { POKE_IDLE } else { POKE },
             Next::At(t) | Next::Until(t) => now >= t,
         }
     }
