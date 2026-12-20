@@ -28,3 +28,11 @@ use serde_json::json;
     for t in ["quit", "Quit.", "quit noground", "Close noground!", "exit noground"] { assert!(is_quit(t), "{t}") }
     for t in ["quit Safari", "don't quit", "quit the app and open Mail", "stop", ""] { assert!(!is_quit(t), "{t}") }
 }
+
+#[test]
+fn codex_is_built_in_and_runs_as_a_child_of_noground() {
+    let c = noground::ears::engine_command("codex");
+    if cfg!(feature = "codex-voice") { let c = c.unwrap(); assert!(c.ends_with("' hear-codex"), "{c}") } else { assert!(c.is_err()) }
+    // An explicit choice other than codex never asks Codex anything.
+    assert_eq!(noground::ears::pick("whisper", "parakeet"), ["whisper"]);
+}

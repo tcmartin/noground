@@ -24,7 +24,7 @@ jobs:
       - run: rustup target add ${{ matrix.arch }}-unknown-linux-musl
       - run: cargo test --release
         env: { NG_DEPTH: "6" }
-      - run: cargo build --release --target ${{ matrix.arch }}-unknown-linux-musl
+      - run: cargo build --release --no-default-features --target ${{ matrix.arch }}-unknown-linux-musl
       - run: |
           mkdir -p out/noground && cp target/${{ matrix.arch }}-unknown-linux-musl/release/noground LICENSE README.md out/noground/
           strip out/noground/noground && out/noground/noground --version

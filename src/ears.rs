@@ -46,21 +46,35 @@ impl Meaning {
 /// Where the sound comes from.
 pub enum Source { Program(String), File(String), Pushed }
 
-pub struct Ears { child: Mutex<Child>, pub input: Arc<Mutex<Option<ChildStdin>>>, _rec: Mutex<Option<Child>> }
-impl Drop for Ears { fn drop(&mut self) { let _ = self.child.lock().unwrap().kill(); if let Some(r) = &mut *self._rec.lock().unwrap() { let _ = r.kill(); } } }
+pub struct Ears { child: Arc<Mutex<Option<Child>>>, pub input: Arc<Mutex<Option<ChildStdin>>>, _rec: Mutex<Option<Child>> }
+impl Drop for Ears { fn drop(&mut self) { if let Some(c) = &mut *self.child.lock().unwrap() { let _ = c.kill(); } if let Some(r) = &mut *self._rec.lock().unwrap() { let _ = r.kill(); } } }
 
 fn sh(c: &str) -> Command { let mut k = Command::new("/bin/sh"); k.args(["-c", &format!("exec {c}")]); k.env_clear().envs(std::env::vars().filter(|(k, _)| !["KEY", "TOKEN", "SECRET"].iter().any(|w| k.to_uppercase().contains(w)))); k }
 
-pub fn listen(hub: Arc<Hub>, os: Arc<dyn Platform>, engine: &str, from: Source) -> Result<Ears, String> {
-    let mut c = sh(engine).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().map_err(|e| format!("could not start the speech engine: {e}"))?;
-    let (input, out) = (Arc::new(Mutex::new(c.stdin.take())), c.stdout.take().unwrap());
+/// Listens with the first of `engines` that can start. If it stops, the next one takes over, fed from the same sound;
+/// when none is left, `gone` is called. So a failing engine never takes the rest of noground down with it.
+pub fn listen(hub: Arc<Hub>, os: Arc<dyn Platform>, engines: &[String], from: Source, gone: Box<dyn Fn() + Send>) -> Result<Ears, String> {
+    let mut cmds = vec![];
+    let mut why = String::new();
+    for n in engines { match engine_command(n) { Ok(c) => cmds.push((n.clone(), c)), Err(e) => if why.is_empty() { why = e } } }
+    if cmds.is_empty() { return Err(if why.is_empty() { "no speech engine".into() } else { why }) }
+    let (input, child) = (Arc::new(Mutex::new(None)), Arc::new(Mutex::new(None)));
+    let start = { let (input, child) = (input.clone(), child.clone()); move |c: &str| -> Result<std::process::ChildStdout, String> {
+        let mut k = sh(c).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().map_err(|e| format!("could not start the speech engine: {e}"))?;
+        let out = k.stdout.take().unwrap();
+        *input.lock().unwrap() = k.stdin.take();
+        if let Some(mut old) = child.lock().unwrap().replace(k) { let _ = old.kill(); let _ = old.wait(); }
+        Ok(out)
+    } };
+    let mut out = start(&cmds[0].1)?;
     let mut rec = None;
     match from {
         Source::Pushed => {}
         Source::Program(p) => {
             let mut r = sh(&p).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| format!("could not start the recorder: {e}"))?;
             let (mut a, i) = (r.stdout.take().unwrap(), input.clone());
-            std::thread::spawn(move || { let mut b = [0u8; 960]; while a.read_exact(&mut b).is_ok() { if let Some(w) = &mut *i.lock().unwrap() { if w.write_all(&b).is_err() { return } } } });
+            // A write can fail while one engine hands over to the next, so failures are not the end.
+            std::thread::spawn(move || { let mut b = [0u8; 960]; while a.read_exact(&mut b).is_ok() { if let Some(w) = &mut *i.lock().unwrap() { let _ = w.write_all(&b); } } });
             rec = Some(r);
         }
         Source::File(p) => { // tests: a recording stands in for the microphone, at real speed, once the engine is ready
@@ -71,40 +85,57 @@ pub fn listen(hub: Arc<Hub>, os: Arc<dyn Platform>, engine: &str, from: Source) 
                 let t = std::time::Instant::now();
                 for (n, b) in d.get(44..).unwrap_or(&[]).chunks(960).enumerate() {
                     std::thread::sleep(Duration::from_millis(n as u64 * 30).saturating_sub(t.elapsed()));
-                    if let Some(w) = &mut *i.lock().unwrap() { if w.write_all(b).is_err() { return } }
+                    if let Some(w) = &mut *i.lock().unwrap() { let _ = w.write_all(b); }
                 }
                 let quiet = [0u8; 960]; // the room stays silent after the recording ends
-                loop { std::thread::sleep(Duration::from_millis(30)); if let Some(w) = &mut *i.lock().unwrap() { if w.write_all(&quiet).is_err() { return } } }
+                loop { std::thread::sleep(Duration::from_millis(30)); if let Some(w) = &mut *i.lock().unwrap() { let _ = w.write_all(&quiet); } }
             });
         }
     }
     std::thread::spawn(move || {
         let mut m = Meaning::default();
-        for l in BufReader::new(out).lines().map_while(Result::ok) {
-            let Ok(v) = serde_json::from_str::<Value>(&l) else { continue };
-            if v.get("ready").is_some() { hub.ears_ready.store(true, SeqCst); eprintln!("listening with {}", v["ready"].as_str().unwrap_or("?")); os.show(json!({"caption": "Listening. Just talk. Say \u{201C}quit noground\u{201D} to close it."})); continue }
-            // Our own voice comes back through the microphone. While speaking, only "stop" gets through, unless we said it ourselves.
-            if hub.now() < hub.deaf_until.load(SeqCst) && (v["stop"].is_null() || hub.said_stop.load(SeqCst)) { continue }
-            if v["final"].as_str().is_some_and(is_quit) {
-                eprintln!("heard: quit"); hub.stop("heard quit");
-                extern "C" { fn raise(n: i32) -> i32; }
-                unsafe { raise(2) }; // ends the run the same way Ctrl-C does
-                return;
-            }
-            let ev = m.of(&v, hub.asking.load(SeqCst));
-            for e in ev {
-                match &e {
-                    Event::Stop => { eprintln!("heard: stop"); os.show(json!({"hush": true})); hub.stop("heard stop"); continue }
-                    Event::Draft(_) => {}
-                    Event::Commit | Event::Steer(_) | Event::Yes(_) | Event::No(_) | Event::Resume => { let t = v["final"].as_str().unwrap_or(""); eprintln!("heard: {t}"); os.show(json!({"caption": format!("\u{201C}{t}\u{201D}"), "hush": true})) }
-                    _ => {}
+        let mut at = 0;
+        loop {
+            for l in BufReader::new(out).lines().map_while(Result::ok) {
+                let Ok(v) = serde_json::from_str::<Value>(&l) else { continue };
+                if v.get("ready").is_some() { hub.ears_ready.store(true, SeqCst); eprintln!("listening with {}", v["ready"].as_str().unwrap_or("?")); os.show(json!({"caption": "Listening. Just talk. Say \u{201C}quit noground\u{201D} to close it."})); continue }
+                // Our own voice comes back through the microphone. While speaking, only "stop" gets through, unless we said it ourselves.
+                if hub.now() < hub.deaf_until.load(SeqCst) && (v["stop"].is_null() || hub.said_stop.load(SeqCst)) { continue }
+                if v["final"].as_str().is_some_and(is_quit) {
+                    eprintln!("heard: quit"); hub.stop("heard quit");
+                    extern "C" { fn raise(n: i32) -> i32; }
+                    unsafe { raise(2) }; // ends the run the same way Ctrl-C does
+                    return;
                 }
-                hub.send(e);
+                let ev = m.of(&v, hub.asking.load(SeqCst));
+                for e in ev {
+                    match &e {
+                        Event::Stop => { eprintln!("heard: stop"); os.show(json!({"hush": true})); hub.stop("heard stop"); continue }
+                        Event::Draft(_) => {}
+                        Event::Commit | Event::Steer(_) | Event::Yes(_) | Event::No(_) | Event::Resume => { let t = v["final"].as_str().unwrap_or(""); eprintln!("heard: {t}"); os.show(json!({"caption": format!("\u{201C}{t}\u{201D}"), "hush": true})) }
+                        _ => {}
+                    }
+                    hub.send(e);
+                }
             }
+            at += 1;
+            let Some((name, c)) = cmds.get(at) else { break };
+            eprintln!("the {} speech engine stopped; listening with {name} instead", cmds[at - 1].0);
+            os.show(json!({"caption": format!("Voice switched to {name}.")}));
+            match start(c) { Ok(o) => out = o, Err(e) => { eprintln!("{e}"); break } }
         }
         eprintln!("the speech engine stopped");
+        gone();
     });
-    Ok(Ears { child: Mutex::new(c), input, _rec: Mutex::new(rec) })
+    Ok(Ears { child, input, _rec: Mutex::new(rec) })
+}
+
+/// The speech engines to try, best first, when the user asked for `want` (empty: no choice made).
+/// Codex comes first whenever this build has it and Codex is signed in with ChatGPT; checking that runs `codex login status`.
+pub fn pick(want: &str, local: &str) -> Vec<String> {
+    let built_in = cfg!(feature = "codex-voice");
+    let ok = built_in && (want.is_empty() || want == "codex") && crate::hear_codex::codex_signed_in();
+    crate::hear_codex::engines(want, built_in, ok, local)
 }
 
 /// Where noground keeps the speech engine: outside the app, so updates to the app do not remove it.
@@ -116,6 +147,12 @@ pub fn home() -> std::path::PathBuf {
 /// The command for a built-in engine, if it is installed. Anything that is not a plain name is run as given.
 pub fn engine_command(name: &str) -> Result<String, String> {
     if name.contains(' ') || name.contains('/') { return Ok(name.into()) }
+    if name == "codex" {
+        // Built into noground; it runs as a child so its failures stay its own.
+        if !cfg!(feature = "codex-voice") { return Err("this build of noground has no codex voice".into()) }
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        return Ok(format!("'{}' hear-codex", exe.display().to_string().replace('\'', "'\\''")))
+    }
     let exe = std::env::current_exe().unwrap_or_default();
     // A copy of the source next to the program wins, for people working on it.
     let places = exe.ancestors().filter(|d| d.join("ears/ears.py").exists()).map(|d| d.to_path_buf()).chain([home()]);

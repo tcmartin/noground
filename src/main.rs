@@ -15,8 +15,9 @@ noground proxy [ADDRESS]  answer OpenAI and Anthropic API requests with Claude C
   --url URL         address of a local model, for example http://127.0.0.1:8080/v1
   --apps A,B        only these apps may be used
   --listen          keep running and take instructions by voice, hands-free
-  --ears NAME       speech engine: parakeet, whisper, nemotron (Linux), apple (Mac), or any command that follows ears/ears.py
-                    (default: parakeet if ears/setup.sh was run, else apple on a Mac)
+  --ears NAME       speech engine: codex (OpenAI transcription through your Codex ChatGPT login, nothing to install),
+                    parakeet, whisper, nemotron (Linux), apple (Mac), or any command that follows ears/ears.py
+                    (default: codex if Codex is signed in with ChatGPT, else parakeet if setup-voice was run, else apple on a Mac)
   --camera default  also show the model your camera; or a command that writes raw 640x360 BGRA frames
   --always-full     send the full picture every time, even if little changed
   --speak           say replies and questions out loud
@@ -42,6 +43,7 @@ fn main() {
         Some("run") => {}
         Some("serve") => serving = true,
         Some("proxy") => { if let Err(e) = noground::proxy::serve(&a.next().unwrap_or("127.0.0.1:8788".into())) { eprintln!("{e}"); std::process::exit(1) } return }
+        Some("hear-codex") => std::process::exit(hear_codex()), // the codex speech engine, started by noground itself
         Some("setup-voice") => { if let Err(e) = noground::ears::setup() { eprintln!("{e}"); std::process::exit(1) } return }
         Some("--version" | "-V" | "version") => { println!("noground {}", env!("CARGO_PKG_VERSION")); return }
         // Opened from the Finder: wait for something to do, spoken or typed.
@@ -101,12 +103,12 @@ fn run(hub: std::sync::Arc<Hub>, rx: std::sync::mpsc::Receiver<In>, opts: Opts, 
         hub.send(Event::Prepare);
         if !task.is_empty() { hub.send(Event::Task(task)) }
         let _ears = ears.and_then(|want| {
-            let pick = if want.is_empty() { "parakeet" } else { &want };
-            if pick == "apple" { Mac::hands_free(); return None }
+            if want == "apple" { Mac::hands_free(); return None }
             let file = std::env::var("NOGROUND_VOICE_FILE").ok();
             let from = file.map_or(noground::ears::Source::Pushed, noground::ears::Source::File);
             let live = matches!(from, noground::ears::Source::Pushed);
-            match noground::ears::engine_command(pick).and_then(|c| noground::ears::listen(hub.clone(), os.clone(), &c, from)) {
+            // When every engine has stopped, Apple's recognizer takes over.
+            match noground::ears::listen(hub.clone(), os.clone(), &noground::ears::pick(&want, "parakeet"), from, Box::new(Mac::hands_free)) {
                 Ok(e) => { if live { Mac::microphone(e.input.clone()) } Some(e) }
                 Err(m) => { eprintln!("{m}; using Apple's recognizer"); Mac::hands_free(); None }
             }
@@ -127,15 +129,17 @@ fn run(hub: std::sync::Arc<Hub>, rx: std::sync::mpsc::Receiver<In>, opts: Opts, 
     hub.send(Event::Prepare);
     if !task.is_empty() { hub.send(Event::Task(task)) }
     let _ears = ears.and_then(|want| {
-        let pick = if want.is_empty() { "parakeet" } else { &want };
         let from = std::env::var("NOGROUND_VOICE_FILE").map_or(noground::ears::Source::Program("pw-record --rate 16000 --channels 1 --format s16 -".into()), noground::ears::Source::File);
-        noground::ears::engine_command(pick).and_then(|c| noground::ears::listen(hub.clone(), os.clone(), &c, from)).map_err(|m| eprintln!("{m}; type instructions instead")).ok()
+        noground::ears::listen(hub.clone(), os.clone(), &noground::ears::pick(&want, "parakeet"), from, Box::new(|| eprintln!("no voice; type instructions instead"))).map_err(|m| eprintln!("{m}; type instructions instead")).ok()
     });
     // Lines typed into the terminal steer the model while it works.
     let h = hub.clone();
     std::thread::spawn(move || for l in std::io::stdin().lines().map_while(Result::ok) { match l.trim() { "" => {} "stop" => h.stop("typed stop"), q if noground::ears::is_quit(q) => { h.stop("typed quit"); extern "C" { fn raise(n: i32) -> i32; } unsafe { raise(2) }; return } "go on" => h.send(Event::Resume), o => match o.split_once(' ') { Some(("yes", n)) => h.send(Event::Yes(n.parse().unwrap_or(0))), Some(("no", n)) => h.send(Event::No(n.parse().unwrap_or(0))), _ => h.send(Event::Steer(o.into())) } } });
     println!("{:#?}", Engine::new(hub, rx, os, opts).run());
 }
+
+#[cfg(feature = "codex-voice")] fn hear_codex() -> i32 { noground::hear_codex::hear() }
+#[cfg(not(feature = "codex-voice"))] fn hear_codex() -> i32 { eprintln!("this build of noground has no codex voice"); 1 }
 
 /// Driven by another program over stdin and stdout, one JSON object per line (see relay.rs for the model's part).
 /// In:  {"op":"task","text":..} {"op":"steer","text":..} {"op":"stop"} {"op":"resume"} {"op":"yes","id":N} {"op":"no","id":N} {"op":"quit"}
