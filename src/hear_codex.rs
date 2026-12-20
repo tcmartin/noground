@@ -82,6 +82,7 @@ pub fn engines(want: &str, built_in: bool, codex_ok: bool, local: &str) -> Vec<S
         "" if built_in && codex_ok => vec!["codex".into(), local.into()],
         "" => vec![local.into()],
         "codex" => vec!["codex".into(), local.into()],
+        "claude" => vec!["claude".into(), local.into()],
         w => vec![w.into()],
     }
 }

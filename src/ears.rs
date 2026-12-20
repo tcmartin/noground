@@ -10,7 +10,9 @@ use std::{io::{BufRead, BufReader, Read, Write}, process::{Child, ChildStdin, Co
 pub struct Meaning { draft: Option<String> }
 
 /// Phrases that close noground altogether, said on their own.
-pub const QUIT: &[&str] = &["quit", "quit noground", "close noground", "exit noground"];
+/// Speech services often hear the name as two words.
+pub const QUIT: &[&str] = &["quit", "quit noground", "close noground", "exit noground",
+    "quit no ground", "quit not ground", "close no ground", "close not ground", "exit no ground", "exit not ground"];
 pub fn is_quit(s: &str) -> bool { QUIT.contains(&plain(s).as_str()) }
 
 fn plain(s: &str) -> String { s.to_lowercase().replace('\u{2019}', "'").split(|c: char| !(c.is_alphanumeric() || c == '\'')).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ") }
@@ -178,8 +180,11 @@ pub fn listen(hub: Arc<Hub>, os: Arc<dyn Platform>, engines: &[String], from: So
 }
 
 /// The speech engines to try, best first, when the user asked for `want` (empty: no choice made).
-/// Codex comes first whenever this build has it and Codex is signed in with ChatGPT; checking that runs `codex login status`.
+/// Then Codex, whenever this build has it and Codex is signed in with ChatGPT; checking that runs `codex login status`.
 pub fn pick(want: &str, local: &str) -> Vec<String> {
+    // Claude Code's own dictation comes first when Claude Code is installed: it is ready in a few seconds, on the same
+    // login noground's model uses. If it cannot listen, the local engine takes over.
+    if want.is_empty() && cfg!(feature = "claude-voice") && crate::hear_claude::installed() { return vec!["claude".into(), local.into()] }
     let built_in = cfg!(feature = "codex-voice");
     let ok = built_in && (want.is_empty() || want == "codex") && crate::hear_codex::codex_signed_in();
     crate::hear_codex::engines(want, built_in, ok, local)
@@ -199,6 +204,12 @@ pub fn engine_command(name: &str) -> Result<String, String> {
         if !cfg!(feature = "codex-voice") { return Err("this build of noground has no codex voice".into()) }
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         return Ok(format!("'{}' hear-codex", exe.display().to_string().replace('\'', "'\\''")))
+    }
+    if name == "claude" {
+        // Claude Code's own dictation, on the user's Claude login.
+        if !cfg!(feature = "claude-voice") { return Err("this build of noground has no claude voice".into()) }
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        return Ok(format!("'{}' hear-claude", exe.display().to_string().replace('\'', "'\\''")))
     }
     let exe = std::env::current_exe().unwrap_or_default();
     // A copy of the source next to the program wins, for people working on it.

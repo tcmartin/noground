@@ -15,10 +15,12 @@ noground proxy [ADDRESS]  answer OpenAI and Anthropic API requests with Claude C
   --url URL         address of a local model, for example http://127.0.0.1:8080/v1
   --apps A,B        only these apps may be used
   --listen          keep running and take instructions by voice, hands-free
-  --ears NAME       speech engine: codex (OpenAI transcription through your Codex ChatGPT login, nothing to install),
+  --ears NAME       speech engine: claude (Claude Code's own dictation on your Claude login, nothing to install),
+                    codex (OpenAI transcription through your Codex ChatGPT login, nothing to install),
                     parakeet, whisper, nemotron (Linux), apple (Mac), or any command that follows ears/ears.py
-                    (default: codex if Codex is signed in with ChatGPT, with parakeet listening until Codex connects
-                    if setup-voice was run; else parakeet; else apple on a Mac)
+                    (default: claude if Claude Code is installed; else codex if Codex is signed in with ChatGPT,
+                    with parakeet listening until Codex connects if setup-voice was run; else parakeet;
+                    else apple on a Mac)
   --camera default  also show the model your camera; or a command that writes raw 640x360 BGRA frames
   --always-full     send the full picture every time, even if little changed
   --speak           say replies and questions out loud
@@ -46,6 +48,8 @@ fn main() {
         Some("proxy") => { if let Err(e) = noground::proxy::serve(&a.next().unwrap_or("127.0.0.1:8788".into())) { eprintln!("{e}"); std::process::exit(1) } return }
         Some("guard") => std::process::exit(noground::backend::guard(&a.collect::<Vec<_>>())), // keeps a model or speech tool from outliving noground
         Some("hear-codex") => std::process::exit(hear_codex()), // the codex speech engine, started by noground itself
+        Some("hear-claude") => std::process::exit(hear_claude()), // the claude speech engine, started by noground itself
+        Some("claude-heard") => std::process::exit(noground::hear_claude::hook(&a.next().unwrap_or_default())), // its hook, run by Claude Code
         Some("setup-voice") => { if let Err(e) = noground::ears::setup() { eprintln!("{e}"); std::process::exit(1) } return }
         Some("--version" | "-V" | "version") => { println!("noground {}", env!("CARGO_PKG_VERSION")); return }
         // Opened from the Finder: wait for something to do, spoken or typed.
@@ -141,6 +145,8 @@ fn run(hub: std::sync::Arc<Hub>, rx: std::sync::mpsc::Receiver<In>, opts: Opts, 
 }
 
 #[cfg(feature = "codex-voice")] fn hear_codex() -> i32 { noground::hear_codex::hear() }
+#[cfg(feature = "claude-voice")] fn hear_claude() -> i32 { noground::hear_claude::hear() }
+#[cfg(not(feature = "claude-voice"))] fn hear_claude() -> i32 { eprintln!("this build of noground has no claude voice"); 1 }
 #[cfg(not(feature = "codex-voice"))] fn hear_codex() -> i32 { eprintln!("this build of noground has no codex voice"); 1 }
 
 /// Driven by another program over stdin and stdout, one JSON object per line (see relay.rs for the model's part).

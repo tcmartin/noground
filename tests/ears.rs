@@ -24,6 +24,11 @@ use serde_json::json;
     assert_eq!(m.of(&json!({"final": "yes but change the subject"}), 7), [Steer("yes but change the subject".into())]);
 }
 
+#[test] fn quit_is_heard_however_the_name_is_spelled() {
+    for q in ["Quit not ground.", "quit no ground", "Close noground!", "Exit not ground"] { assert!(is_quit(q), "{q}"); }
+    assert!(!is_quit("there's not ground coffee left"));
+}
+
 #[test] fn quit_closes_noground_only_when_said_alone() {
     for t in ["quit", "Quit.", "quit noground", "Close noground!", "exit noground"] { assert!(is_quit(t), "{t}") }
     for t in ["quit Safari", "don't quit", "quit the app and open Mail", "stop", ""] { assert!(!is_quit(t), "{t}") }

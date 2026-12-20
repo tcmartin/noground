@@ -13,5 +13,6 @@ pub mod engine;
 pub mod text;
 pub mod ears;
 pub mod hear_codex;
+pub mod hear_claude;
 pub mod camera;
 pub mod watch;

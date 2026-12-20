@@ -11,11 +11,15 @@ base64 = "0.22"
 jpeg-encoder = "0.6"
 # The codex speech engine: a WebRTC call, through Codex, to OpenAI's realtime transcription. Left out of the SDK agent build.
 webrtc = { version = "0.12", optional = true }
+# Reads Claude Code's screen for the claude speech engine.
+vt100 = { version = "0.15", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "io-std", "process", "sync", "time"], optional = true }
 
 [features]
-default = ["codex-voice"]
+default = ["codex-voice", "claude-voice"]
 codex-voice = ["dep:webrtc", "dep:tokio"]
+# The claude speech engine: Claude Code's own dictation, read off a terminal of our own.
+claude-voice = ["dep:vt100"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = { version = "0.13", features = ["xtest", "shm", "xinput"] }
