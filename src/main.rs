@@ -28,6 +28,7 @@ noground proxy [ADDRESS]  answer OpenAI and Anthropic API requests with Claude C
   --hold MS         how long a click or key is held (default 6)
   --record FILE     Mac: save a video with the overlay. Linux: save overlay events, for adding to a video
   --log FILE        save every decision as JSON lines
+  --inbox FILE      create a new owner-only file for appended terminal commands (run only)
   --script FILE     replay canned replies instead of using a model (blank line between replies)
 
 While it runs: move the mouse to take over, say or type \"go on\" to hand back,
@@ -64,13 +65,27 @@ fn main() {
     let (hub, rx) = Hub::new();
     let rec = f.get("record").cloned();
     on_interrupt(hub.tx.clone());
-    if let Some(r) = relay { opts.once = false; return serve(hub, rx, opts, r, rec) }
+    if let Some(r) = relay {
+        if f.contains_key("inbox") { eprintln!("--inbox is only available with run"); std::process::exit(2) }
+        opts.once = false;
+        return serve(hub, rx, opts, r, rec)
+    }
     let listen = f.contains_key("listen");
     if task.is_empty() && !listen { eprintln!("say what to do, or use --listen and speak"); std::process::exit(2) }
+    let approval_file = f.get("inbox").map(|p| {
+        create_inbox(std::path::Path::new(p)).unwrap_or_else(|e| {
+            eprintln!("cannot create a new private inbox at {p}: {e}");
+            std::process::exit(2)
+        })
+    });
     let ears = if listen { Some(g("ears", "")) } else { None };
     if let Some(v) = f.get("voice") { std::env::set_var("NOGROUND_VOICE_COMMAND", v) }
     if let Some(c) = f.get("camera") { noground::camera::start(hub.clone(), c) }
     if f.contains_key("type") { std::env::set_var("NOGROUND_OPEN_TYPING", "1") }
+    // Lines typed into the terminal, or added to the inbox, steer the model and answer its yes/no questions.
+    let h = hub.clone();
+    std::thread::spawn(move || for l in std::io::stdin().lines().map_while(Result::ok) { command(&h, &l) });
+    if let Some(file) = approval_file { inbox(hub.clone(), file) }
     run(hub, rx, opts, task, rec, ears);
 }
 
@@ -114,9 +129,6 @@ fn run(hub: std::sync::Arc<Hub>, rx: std::sync::mpsc::Receiver<In>, opts: Opts, 
         let from = std::env::var("NOGROUND_VOICE_FILE").map_or(noground::ears::Source::Program("pw-record --rate 16000 --channels 1 --format s16 -".into()), noground::ears::Source::File);
         noground::ears::engine_command(pick).and_then(|c| noground::ears::listen(hub.clone(), os.clone(), &c, from)).map_err(|m| eprintln!("{m}; type instructions instead")).ok()
     });
-    // Lines typed into the terminal steer the model while it works.
-    let h = hub.clone();
-    std::thread::spawn(move || for l in std::io::stdin().lines().map_while(Result::ok) { match l.trim() { "" => {} "stop" => h.stop("typed stop"), "go on" => h.send(Event::Resume), o => match o.split_once(' ') { Some(("yes", n)) => h.send(Event::Yes(n.parse().unwrap_or(0))), Some(("no", n)) => h.send(Event::No(n.parse().unwrap_or(0))), _ => h.send(Event::Steer(o.into())) } } });
     println!("{:#?}", Engine::new(hub, rx, os, opts).run());
 }
 
@@ -149,6 +161,80 @@ fn serve(hub: std::sync::Arc<Hub>, rx: std::sync::mpsc::Receiver<In>, opts: Opts
 }
 #[cfg(not(target_os = "linux"))]
 fn serve(_: std::sync::Arc<Hub>, _: std::sync::mpsc::Receiver<In>, _: Opts, _: std::sync::Arc<noground::relay::Relay>, _: Option<String>) { eprintln!("noground serve runs on Linux (X11), for example inside a sandbox"); std::process::exit(2) }
+
+fn command(h: &Hub, l: &str) {
+    match l.trim() { "" => {} "stop" => h.stop("typed stop"), "go on" => h.send(Event::Resume), o => match o.split_once(' ') {
+        Some(("yes", n)) => h.send(Event::Yes(n.trim().parse().unwrap_or(0))), Some(("no", n)) => h.send(Event::No(n.trim().parse().unwrap_or(0))), _ => h.send(Event::Steer(o.into())) } }
+}
+
+/// Create atomically: no prior file or symlink is trusted or truncated.
+fn create_inbox(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new().read(true).write(true).create_new(true)
+        .mode(0o600).open(path)?;
+    check_inbox(&file)?;
+    Ok(file)
+}
+
+fn check_inbox(file: &std::fs::File) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    extern "C" { fn geteuid() -> u32; }
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.uid() != unsafe { geteuid() } || meta.mode() & 0o077 != 0 {
+        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied,
+            "inbox must be an owner-only regular file"));
+    }
+    Ok(())
+}
+
+/// Tail the created descriptor, never a new file substituted at its path.
+fn inbox(h: std::sync::Arc<Hub>, file: std::fs::File) {
+    use std::io::BufRead;
+    std::thread::spawn(move || {
+        let mut reader = std::io::BufReader::new(file);
+        let mut pending = Vec::new();
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            if let Err(e) = check_inbox(reader.get_ref()) {
+                eprintln!("inbox disabled: {e}");
+                return;
+            }
+            loop {
+                match reader.read_until(b'\n', &mut pending) {
+                    Ok(0) => break,
+                    Ok(_) if pending.last() == Some(&b'\n') => {
+                        if let Err(e) = check_inbox(reader.get_ref()) {
+                            eprintln!("inbox disabled: {e}");
+                            return;
+                        }
+                        if let Ok(line) = std::str::from_utf8(&pending) { command(&h, line) }
+                        pending.clear();
+                    }
+                    Ok(_) => break,
+                    Err(e) => { eprintln!("inbox disabled: {e}"); return }
+                }
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod inbox_tests {
+    use super::*;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    #[test]
+    fn inbox_creation_is_private_and_never_reuses_an_existing_file() {
+        let path = std::env::temp_dir().join(format!("noground-inbox-{}-{:?}",
+            std::process::id(), std::thread::current().id()));
+        let file = create_inbox(&path).unwrap();
+        assert_eq!(file.metadata().unwrap().mode() & 0o077, 0);
+        assert_eq!(create_inbox(&path).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        file.set_permissions(std::fs::Permissions::from_mode(0o660)).unwrap();
+        assert_eq!(check_inbox(&file).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+        std::fs::remove_file(path).unwrap();
+    }
+}
 
 /// Ctrl-C ends the run in an orderly way, so the log and the video are complete.
 fn on_interrupt(tx: std::sync::mpsc::Sender<In>) {

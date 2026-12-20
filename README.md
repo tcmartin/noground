@@ -37,6 +37,8 @@ On Linux (X11):
 target/release/noground run "Fill in this form from the note on the left"
 ```
 
+For remote terminal input, `noground run --inbox FILE` creates a new owner-only file. Choose an unused filename in a private directory and append complete lines as that same account. An existing path is rejected; use a new name each run. Treat write access as control of the session.
+
 While it works:
 - **Move your mouse** to take over. Say or type "go on" to hand back.
 - **Escape twice** stops everything.
