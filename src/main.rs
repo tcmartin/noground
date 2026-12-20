@@ -50,6 +50,15 @@ fn main() {
             let (home, path) = (std::env::var("HOME").unwrap_or_default(), std::env::var("PATH").unwrap_or_default());
             let has = |t: &str| noground::backend::installed(t, &home, &path).contains('/');
             let mut v = vec!["--listen".to_string(), "--type".into()];
+            // Keep a record of each session, so a slow or odd run can be looked at afterwards. The last 20 are kept.
+            let logs = format!("{home}/Library/Logs/noground");
+            if std::fs::create_dir_all(&logs).is_ok() {
+                let mut old: Vec<_> = std::fs::read_dir(&logs).map(|d| d.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "jsonl")).collect()).unwrap_or_default();
+                old.sort();
+                for p in old.iter().rev().skip(19) { let _ = std::fs::remove_file(p); }
+                let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                v.extend(["--log".into(), format!("{logs}/{t}.jsonl")]);
+            }
             if !has("claude") { if has("codex") { v.extend(["--backend".into(), "codex".into()]) } else { std::env::set_var("NOGROUND_NO_MODEL", "1") } }
             a = v.into_iter()
         }
