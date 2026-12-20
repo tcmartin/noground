@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "noground"
-version = "0.6.0"
+version = "0.7.0"
 description = "Fast, low-cost computer use for any model: action lines instead of tool calls, run inside the sandbox as they stream."
 readme = "README.md"
 license = "MIT"

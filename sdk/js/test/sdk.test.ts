@@ -411,8 +411,8 @@ describe("helpers", () => {
     delete process.env.NOGROUND_AGENT;
     try {
       await assert.rejects(agentPath(), /does not match this package \(sha256 039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81\); not using it/);
-      assert.deepEqual(urls, ["https://github.com/tcmartin/noground/releases/download/v0.6.0/noground-x86_64-unknown-linux-musl"]);
-      assert.deepEqual(await readdir(join(cache, "noground", "0.6.0")), []);
+      assert.deepEqual(urls, ["https://github.com/tcmartin/noground/releases/download/v0.7.0/noground-x86_64-unknown-linux-musl"]);
+      assert.deepEqual(await readdir(join(cache, "noground", "0.7.0")), []);
     } finally {
       globalThis.fetch = saved.fetch;
       if (saved.xdg === undefined) delete process.env.XDG_CACHE_HOME;

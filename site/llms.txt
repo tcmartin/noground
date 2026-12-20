@@ -2,7 +2,7 @@
 
 > noground lets a frontier model use a computer in real time. It shows the model a small picture of the screen about once a second and runs what the model writes back, line by line, as the words arrive. Open source, MIT license.
 
-Facts as of December 19, 2026. Latest release: v0.6.0.
+Facts as of December 20, 2026. Latest release: v0.7.0.
 
 ## What it is
 
@@ -18,7 +18,11 @@ One line on Mac or Linux. It downloads the release from GitHub and checks it aga
 
     curl -fsSL https://tcmartin.github.io/noground/install.sh | sh
 
-Set NOGROUND_VERSION=v0.6.0 to pin a release. On a Mac it installs ~/Applications/noground.app. On Linux it installs ~/.local/bin/noground. Release files: noground-mac.dmg, noground-mac.zip, noground-linux-x86_64.tar.gz, noground-linux-aarch64.tar.gz, noground-x86_64-unknown-linux-musl (the static agent the SDKs put into sandboxes), SHA256SUMS.
+Set NOGROUND_VERSION=v0.7.0 to pin a release. On a Mac it installs ~/Applications/noground.app. On Linux it installs ~/.local/bin/noground. Release files: noground-mac.dmg, noground-mac.zip, noground-linux-x86_64.tar.gz, noground-linux-aarch64.tar.gz, noground-x86_64-unknown-linux-musl (the static agent the SDKs put into sandboxes), SHA256SUMS.
+
+## Since v0.7.0
+
+noground keeps going until a task is finished. Touching your own mouse or keys pauses it, and it carries on by itself 2 seconds after you stop. It decides obvious things itself instead of asking, and a plain wait looks again after 3 seconds. With Codex signed in with ChatGPT, it hears you through OpenAI's transcription on that login, with no API key and nothing to install; a local engine listens until Codex connects. Codex and model processes no longer outlive noground.
 
 ## Since v0.6.0
 
