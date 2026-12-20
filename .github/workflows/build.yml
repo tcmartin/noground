@@ -24,13 +24,17 @@ jobs:
       - run: rustup target add ${{ matrix.arch }}-unknown-linux-musl
       - run: cargo test --release
         env: { NG_DEPTH: "6" }
-      - run: cargo build --release --no-default-features --target ${{ matrix.arch }}-unknown-linux-musl
+      # The desktop download hears through Codex; the agent the SDKs put in sandboxes has no voice, so it stays small.
+      - run: cargo build --release --target ${{ matrix.arch }}-unknown-linux-musl
       - run: |
           mkdir -p out/noground && cp target/${{ matrix.arch }}-unknown-linux-musl/release/noground LICENSE README.md out/noground/
           strip out/noground/noground && out/noground/noground --version
           tar -C out -czf noground-linux-${{ matrix.arch }}.tar.gz noground
-          # The same static binary on its own, for the Python and TypeScript SDKs.
-          if [ "${{ matrix.arch }}" = x86_64 ]; then cp out/noground/noground noground-x86_64-unknown-linux-musl; fi
+      - if: matrix.arch == 'x86_64'
+        run: |
+          cargo build --release --no-default-features --target x86_64-unknown-linux-musl
+          cp target/x86_64-unknown-linux-musl/release/noground noground-x86_64-unknown-linux-musl
+          strip noground-x86_64-unknown-linux-musl && ./noground-x86_64-unknown-linux-musl --version
       - uses: actions/upload-artifact@v5
         with:
           name: "noground-linux-${{ matrix.arch }}"
