@@ -2,7 +2,7 @@
 
 > noground lets a frontier model use a computer in real time. It shows the model a small picture of the screen about once a second and runs what the model writes back, line by line, as the words arrive. Open source, MIT license.
 
-Facts as of December 19, 2026. Latest release: v0.5.0.
+Facts as of December 19, 2026. Latest release: v0.6.0.
 
 ## What it is
 
@@ -18,7 +18,11 @@ One line on Mac or Linux. It downloads the release from GitHub and checks it aga
 
     curl -fsSL https://tcmartin.github.io/noground/install.sh | sh
 
-Set NOGROUND_VERSION=v0.5.0 to pin a release. On a Mac it installs ~/Applications/noground.app. On Linux it installs ~/.local/bin/noground. Release files: noground-mac.dmg, noground-mac.zip, noground-linux-x86_64.tar.gz, noground-linux-aarch64.tar.gz, noground-x86_64-unknown-linux-musl (the static agent the SDKs put into sandboxes), SHA256SUMS.
+Set NOGROUND_VERSION=v0.6.0 to pin a release. On a Mac it installs ~/Applications/noground.app. On Linux it installs ~/.local/bin/noground. Release files: noground-mac.dmg, noground-mac.zip, noground-linux-x86_64.tar.gz, noground-linux-aarch64.tar.gz, noground-x86_64-unknown-linux-musl (the static agent the SDKs put into sandboxes), SHA256SUMS.
+
+## Since v0.6.0
+
+noground does not stop to ask before acting; --ask turns yes/no questions on. It still refuses to type into password fields, to press shortcuts that lock the screen or log out, and to run disk-erasing commands. Saying or typing "quit" closes it. On a Mac, the installer opens the app, and a first-run window sets up Claude Code or Codex, Accessibility and Screen Recording with one button each.
 
 ## SDK (since v0.5.0)
 

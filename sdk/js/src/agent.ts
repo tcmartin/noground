@@ -12,7 +12,7 @@ import { SHA256 } from "./agentHash.js";
 
 export { SHA256 };
 
-export const VERSION = "0.5.0";
+export const VERSION = "0.6.0";
 export const ASSET = "noground-x86_64-unknown-linux-musl";
 const REPO = "tcmartin/noground";
 
