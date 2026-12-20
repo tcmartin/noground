@@ -93,6 +93,8 @@ pub struct Pool { convs: Mutex<Vec<Conv>>, pub opened: std::sync::atomic::Atomic
 pub enum Piece { Text(String), End { normal: bool, usage: Usage }, Failed(String) }
 
 impl Pool {
+    /// Closes conversations nobody has used for 15 minutes.
+    pub fn sweep(&self) { self.convs.lock().unwrap().retain(|x| x.used.elapsed() < Duration::from_secs(900)) }
     /// Answers one chat. `out` gets the reply as it streams; it returns false once nobody is reading, and the reply is then stopped.
     pub fn answer(&self, c: &Chat, open: &dyn Fn(&Kind, &str, backend::Sink) -> Result<Box<dyn Session>, String>, out: &mut dyn FnMut(Piece) -> bool) {
         let n = c.turns.len();
@@ -125,7 +127,7 @@ impl Pool {
                 Ok(Out::End { normal, usage }) => {
                     if reading { out(Piece::End { normal, usage }); }
                     conv.asked = fingerprint(&c.model, &c.effort, &c.system, &c.turns); conv.said = said; conv.used = Instant::now();
-                    let mut g = self.convs.lock().unwrap(); g.push(conv); if g.len() > 16 { g.sort_by_key(|x| std::cmp::Reverse(x.used)); g.truncate(16) }
+                    let mut g = self.convs.lock().unwrap(); g.push(conv); if g.len() > 8 { g.sort_by_key(|x| std::cmp::Reverse(x.used)); g.truncate(8) }
                     return
                 }
                 Ok(Out::Dead(e)) => { if reading { out(Piece::Failed(e)); } return }
@@ -221,6 +223,8 @@ pub fn serve(addr: &str) -> Result<(), String> {
     let l = TcpListener::bind(addr).map_err(|e| format!("{addr}: {e}"))?;
     eprintln!("noground proxy on http://{addr}/v1 (OpenAI: /v1/chat/completions, Anthropic: /v1/messages). Models named claude-* use Claude Code; others use Codex.");
     let pool = Arc::new(Pool::default());
+    // Idle conversations are closed after 15 minutes even when no request comes, so their model processes do not pile up.
+    { let p = pool.clone(); std::thread::spawn(move || loop { std::thread::sleep(Duration::from_secs(60)); p.sweep() }); }
     for s in l.incoming().flatten() { let p = pool.clone(); std::thread::spawn(move || { let _ = handle(s, &p); }); }
     Ok(())
 }
