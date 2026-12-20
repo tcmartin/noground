@@ -42,9 +42,19 @@ pub fn open(kind: &Kind, system: &str, sink: Sink) -> Result<Box<dyn Session>, S
 
 fn b64(j: &[u8]) -> String { base64::engine::general_purpose::STANDARD.encode(j) }
 
-/// Stops the child when the session is dropped, so no model process outlives a run.
+/// Stops the child when the session is dropped, so no model process outlives a run. The child runs in a process
+/// group of its own, made for it, because `codex` installed with npm is a Node launcher that does not pass a quit on
+/// to the real program it starts: killing only the launcher left that program running. The whole group is asked to
+/// quit, then killed if anything in it is still there after 1.5 s.
 struct Proc(Child);
-impl Drop for Proc { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
+impl Drop for Proc { fn drop(&mut self) {
+    extern "C" { fn kill(pid: i32, sig: i32) -> i32; }
+    let g = -(self.0.id() as i32);
+    unsafe { kill(g, 15) };
+    for _ in 0..30 { let _ = self.0.try_wait(); if unsafe { kill(g, 0) } != 0 { return } std::thread::sleep(std::time::Duration::from_millis(50)) }
+    unsafe { kill(g, 9) };
+    let _ = self.0.kill(); let _ = self.0.wait();
+} }
 
 /// Where a command-line tool is installed. An app opened from the Finder does not get the terminal's PATH, so the usual places are checked too.
 pub fn installed(name: &str, home: &str, path: &str) -> String {
@@ -58,11 +68,47 @@ pub fn installed(name: &str, home: &str, path: &str) -> String {
 }
 fn tool(name: &str) -> Command { let v = |k| std::env::var(k).unwrap_or_default(); Command::new(installed(name, &v("HOME"), &v("PATH"))) }
 
+/// `noground guard COMMAND...`: runs COMMAND with this process's input and output, in this process's group, and
+/// ends with it. If noground goes away without stopping it (a crash, a force quit), the whole group is ended, so no
+/// model or speech process is left running on its own. Model tools do not reliably quit when their input closes.
+pub fn guard(cmd: &[String]) -> i32 {
+    extern "C" { fn kill(pid: i32, sig: i32) -> i32; fn signal(sig: i32, h: usize) -> usize; }
+    let Some((prog, args)) = cmd.split_first() else { return 2 };
+    let parent = std::os::unix::process::parent_id();
+    let mut c = match Command::new(prog).args(args).spawn() { Ok(c) => c, Err(e) => { eprintln!("could not start {prog}: {e}"); return 1 } };
+    loop {
+        if let Ok(Some(s)) = c.try_wait() { return s.code().unwrap_or(1) }
+        if std::os::unix::process::parent_id() != parent {
+            unsafe { signal(15, 1); kill(0, 15) }; // the guard ignores its own quit so it can still make sure
+            for _ in 0..30 { if let Ok(Some(_)) = c.try_wait() { break } std::thread::sleep(std::time::Duration::from_millis(50)) }
+            unsafe { kill(0, 9) };
+            return 1
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+}
+
+/// The same command, started through `noground guard` in a process group of its own.
+pub fn guarded(c: &Command) -> Command {
+    let mut g = std::env::current_exe().map(Command::new).unwrap_or_else(|_| Command::new(c.get_program()));
+    if g.get_program() != c.get_program() { g.arg("guard").arg(c.get_program()); }
+    g.args(c.get_args());
+    // Only what the command was given explicitly: every caller starts from an empty environment, so no key can slip in.
+    g.env_clear();
+    for (k, v) in c.get_envs() { match v { Some(v) => { g.env(k, v); } None => { g.env_remove(k); } } }
+    if let Some(d) = c.get_current_dir() { g.current_dir(d); }
+    std::os::unix::process::CommandExt::process_group(&mut g, 0);
+    g
+}
+
 fn spawn(mut c: Command) -> Result<(Proc, ChildStdin, impl Iterator<Item = Value>), String> {
     c.env_clear().envs(keyguard::child_env(std::env::vars())).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     // Installed with npm, the tool is a script that needs the node next to it.
     if let Some(d) = std::path::Path::new(c.get_program()).parent().filter(|d| d.is_absolute()).map(|d| d.to_path_buf()) { c.env("PATH", format!("{}:{}", d.display(), std::env::var("PATH").unwrap_or_default())); }
-    let mut p = c.spawn().map_err(|e| format!("could not start {:?}: {e}", c.get_program()))?;
+    let program = c.get_program().to_owned();
+    let mut c = guarded(&c);
+    c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut p = c.spawn().map_err(|e| format!("could not start {program:?}: {e}"))?;
     let (i, o) = (p.stdin.take().unwrap(), p.stdout.take().unwrap());
     Ok((Proc(p), i, BufReader::new(o).lines().map_while(Result::ok).filter_map(|l| serde_json::from_str(&l).ok())))
 }

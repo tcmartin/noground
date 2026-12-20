@@ -47,7 +47,16 @@ impl Meaning {
 pub enum Source { Program(String), File(String), Pushed }
 
 pub struct Ears { child: Arc<Mutex<Option<Child>>>, pub input: Arc<Mutex<Option<ChildStdin>>>, _rec: Mutex<Option<Child>> }
-impl Drop for Ears { fn drop(&mut self) { if let Some(c) = &mut *self.child.lock().unwrap() { let _ = c.kill(); } if let Some(r) = &mut *self._rec.lock().unwrap() { let _ = r.kill(); } } }
+// The engine is told to finish by the end of its sound, so it can close what it started (Codex's server, for one);
+// it is killed only if it has not finished within 2.5 s.
+impl Drop for Ears { fn drop(&mut self) {
+    if let Some(r) = &mut *self._rec.lock().unwrap() { let _ = r.kill(); }
+    self.input.lock().unwrap().take();
+    if let Some(c) = &mut *self.child.lock().unwrap() {
+        for _ in 0..50 { if matches!(c.try_wait(), Ok(Some(_))) { return } std::thread::sleep(std::time::Duration::from_millis(50)) }
+        let _ = c.kill(); let _ = c.wait();
+    }
+} }
 
 fn sh(c: &str) -> Command { let mut k = Command::new("/bin/sh"); k.args(["-c", &format!("exec {c}")]); k.env_clear().envs(std::env::vars().filter(|(k, _)| !["KEY", "TOKEN", "SECRET"].iter().any(|w| k.to_uppercase().contains(w)))); k }
 
@@ -59,14 +68,26 @@ pub fn listen(hub: Arc<Hub>, os: Arc<dyn Platform>, engines: &[String], from: So
     for n in engines { match engine_command(n) { Ok(c) => cmds.push((n.clone(), c)), Err(e) => if why.is_empty() { why = e } } }
     if cmds.is_empty() { return Err(if why.is_empty() { "no speech engine".into() } else { why }) }
     let (input, child) = (Arc::new(Mutex::new(None)), Arc::new(Mutex::new(None)));
-    let start = { let (input, child) = (input.clone(), child.clone()); move |c: &str| -> Result<std::process::ChildStdout, String> {
-        let mut k = sh(c).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().map_err(|e| format!("could not start the speech engine: {e}"))?;
-        let out = k.stdout.take().unwrap();
+    // Every engine's lines come through one channel, tagged with which start they came from. `None` means that start's
+    // output ended.
+    let (tx, rx) = std::sync::mpsc::channel::<(usize, Option<String>)>();
+    let read = { let tx = tx.clone(); move |n: usize, out: std::process::ChildStdout| { let tx = tx.clone(); std::thread::spawn(move || {
+        for l in BufReader::new(out).lines().map_while(Result::ok) { if tx.send((n, Some(l))).is_err() { return } }
+        let _ = tx.send((n, None));
+    }); } };
+    let spawn = |c: &str| sh(c).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().map_err(|e| format!("could not start the speech engine: {e}"));
+    // The engine that gets the sound from now on; the one before it is stopped.
+    let adopt = { let (input, child) = (input.clone(), child.clone()); move |mut k: Child| {
         *input.lock().unwrap() = k.stdin.take();
         if let Some(mut old) = child.lock().unwrap().replace(k) { let _ = old.kill(); let _ = old.wait(); }
-        Ok(out)
     } };
-    let mut out = start(&cmds[0].1)?;
+    let begin = { let (read, adopt) = (read.clone(), adopt.clone()); move |k: Result<Child, String>, n: usize| -> Result<(), String> { let mut k = k?; read(n, k.stdout.take().unwrap()); adopt(k); Ok(()) } };
+    // Codex needs a while to connect (15 s or more), so when a local engine comes after it, the local one listens
+    // first and Codex takes over the moment it is ready. If Codex never connects, the local engine simply goes on.
+    let upgrade = cmds.len() > 1 && cmds[0].0 == "codex";
+    let mut at = if upgrade { 1 } else { 0 };
+    begin(spawn(&cmds[at].1), at)?;
+    let mut waiting = if upgrade { spawn(&cmds[0].1).ok().map(|mut k| { read(0, k.stdout.take().unwrap()); k }) } else { None };
     let mut rec = None;
     match from {
         Source::Pushed => {}
@@ -94,10 +115,41 @@ pub fn listen(hub: Arc<Hub>, os: Arc<dyn Platform>, engines: &[String], from: So
     }
     std::thread::spawn(move || {
         let mut m = Meaning::default();
-        let mut at = 0;
-        loop {
-            for l in BufReader::new(out).lines().map_while(Result::ok) {
-                let Ok(v) = serde_json::from_str::<Value>(&l) else { continue };
+        let (mut upgraded, mut retries) = (!upgrade, 0);
+        for (n, line) in rx {
+            let Some(l) = line else {
+                if n == 0 && !upgraded { // Codex gave up before it was ready; the local engine goes on
+                    if let Some(mut k) = waiting.take() { let _ = k.wait(); }
+                    upgraded = true; eprintln!("Codex voice could not connect; staying with {}", cmds[at].0); continue
+                }
+                if n != at { continue }
+                // Codex dropped the call after taking over: the local engine listens again, and Codex reconnects behind it.
+                if upgrade && at == 0 && retries < 3 {
+                    retries += 1;
+                    eprintln!("Codex voice dropped; listening with {} while it reconnects", cmds[1].0);
+                    at = 1;
+                    if let Err(e) = begin(spawn(&cmds[1].1), 1) { eprintln!("{e}"); break }
+                    waiting = spawn(&cmds[0].1).ok().map(|mut k| { read(0, k.stdout.take().unwrap()); k });
+                    upgraded = waiting.is_none();
+                    continue
+                }
+                let next = (at + 1..cmds.len()).find(|&i| i != 0 || !upgrade);
+                let Some(next) = next else { break };
+                eprintln!("the {} speech engine stopped; listening with {} instead", cmds[at].0, cmds[next].0);
+                os.show(json!({"caption": format!("Voice switched to {}.", cmds[next].0)}));
+                at = next;
+                if let Err(e) = begin(spawn(&cmds[at].1), at) { eprintln!("{e}"); break }
+                continue
+            };
+            let Ok(v) = serde_json::from_str::<Value>(&l) else { continue };
+            if n == 0 && !upgraded {
+                if v.get("ready").is_some() { // Codex is ready: it gets the sound from now on, and the local engine is stopped
+                    if let Some(k) = waiting.take() { let old = at; at = 0; upgraded = true; adopt(k); eprintln!("listening with codex (was {})", cmds[old].0); }
+                }
+                continue
+            }
+            if n != at { continue }
+            {
                 if v.get("ready").is_some() { hub.ears_ready.store(true, SeqCst); eprintln!("listening with {}", v["ready"].as_str().unwrap_or("?")); os.show(json!({"caption": "Listening. Just talk. Say \u{201C}quit noground\u{201D} to close it."})); continue }
                 // Our own voice comes back through the microphone. While speaking, only "stop" gets through, unless we said it ourselves.
                 if hub.now() < hub.deaf_until.load(SeqCst) && (v["stop"].is_null() || hub.said_stop.load(SeqCst)) { continue }
@@ -118,11 +170,6 @@ pub fn listen(hub: Arc<Hub>, os: Arc<dyn Platform>, engines: &[String], from: So
                     hub.send(e);
                 }
             }
-            at += 1;
-            let Some((name, c)) = cmds.get(at) else { break };
-            eprintln!("the {} speech engine stopped; listening with {name} instead", cmds[at - 1].0);
-            os.show(json!({"caption": format!("Voice switched to {name}.")}));
-            match start(c) { Ok(o) => out = o, Err(e) => { eprintln!("{e}"); break } }
         }
         eprintln!("the speech engine stopped");
         gone();

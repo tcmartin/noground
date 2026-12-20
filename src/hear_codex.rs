@@ -124,6 +124,22 @@ mod call {
     fn log(s: &str) { if std::env::var_os("NOGROUND_EARS_DEBUG").is_some() { eprintln!("codex ears {:.3} {s}", t0().elapsed().as_secs_f64()) } }
     async fn put(w: &Arc<Mutex<ChildStdin>>, v: Value) { let mut g = w.lock().await; let _ = g.write_all(format!("{v}\n").as_bytes()).await; let _ = g.flush().await; }
 
+    /// Codex's app server, asked to quit when the engine ends, however it ends. `codex` is usually a Node launcher that
+    /// does not pass a quit on to the real program it starts, so the server gets a process group of its own (made by
+    /// us, holding only what this engine started) and the whole group is asked to quit, then killed if it lingers.
+    struct Quit(tokio::process::Child);
+    impl Drop for Quit {
+        fn drop(&mut self) {
+            extern "C" { fn kill(pid: i32, sig: i32) -> i32; }
+            let group = self.0.id().map(|p| -(p as i32)); // the server's own group: the launcher and the real program
+            if let Some(g) = group { unsafe { kill(g, 15) }; } // SIGTERM
+            // Done when nobody is left in the group (the launcher is reaped first, so it does not count as left).
+            for _ in 0..30 { let _ = self.0.try_wait(); if group.is_none_or(|g| unsafe { kill(g, 0) } != 0) { return } std::thread::sleep(Duration::from_millis(50)) }
+            if let Some(g) = group { unsafe { kill(g, 9) }; }
+            let _ = self.0.start_kill();
+        }
+    }
+
     /// The engine's whole life. Returns the exit code.
     pub fn hear() -> i32 {
         t0();
@@ -158,16 +174,18 @@ mod call {
 
         let (home, path) = (std::env::var("HOME").unwrap_or_default(), std::env::var("PATH").unwrap_or_default());
         let exe = crate::backend::installed("codex", &home, &path);
-        let mut c = Command::new(&exe);
+        let mut c = std::process::Command::new(&exe);
         c.arg("app-server");
         for f in CODEX_OFF { c.args(["-c", &format!("features.{f}=false")]); }
         c.env_clear().envs(crate::keyguard::child_env(std::env::vars())); // never an API key
         if let Some(d) = std::path::Path::new(&exe).parent() { c.env("PATH", format!("{}:{path}", d.display())); }
-        c.current_dir(std::env::temp_dir()).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true);
-        let mut child = c.spawn().map_err(|e| format!("could not start {exe}: {e}"))?;
-        let w = Arc::new(Mutex::new(child.stdin.take().unwrap()));
+        c.current_dir(std::env::temp_dir());
+        let mut c = Command::from(crate::backend::guarded(&c)); // its own process group, ended if this engine is killed
+        c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+        let mut child = Quit(c.spawn().map_err(|e| format!("could not start {exe}: {e}"))?);
+        let w = Arc::new(Mutex::new(child.0.stdin.take().unwrap()));
         put(&w, json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"noground","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true,"requestAttestation":false}}})).await;
-        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut lines = BufReader::new(child.0.stdout.take().unwrap()).lines();
         let thread: Arc<Mutex<Option<String>>> = Arc::default();
         let (pc2, w2, th2) = (pc.clone(), w.clone(), thread.clone());
         let mut reader = tokio::spawn(async move {
@@ -206,7 +224,7 @@ mod call {
         tokio::select! {
             r = &mut reader => return r.map_err(|e| e.to_string())?,
             u = up_rx.recv() => if u != Some(true) { return Err("the call did not connect".into()) },
-            _ = tokio::time::sleep(Duration::from_secs(45)) => return Err("the call did not connect within 45 s".into()),
+            _ = tokio::time::sleep(Duration::from_secs(120)) => return Err("the call did not connect within 2 minutes".into()),
         }
         say(json!({"ready": "codex"}));
         let feed = async {

@@ -21,6 +21,7 @@ pub const RULE_MAX: Ms = 60000;  // rules stop if the model has not looked for t
 pub const RULE_GAP: Ms = 2500;   // while rules are handling the screen, news is worth a look no more often than this
 pub const RULES: usize = 8;
 pub const SILENT_MAX: Ms = 20000; // a session that says nothing for this long is dead
+pub const WARM_MAX: Ms = 60000;   // ...but a new session reads all its instructions first, which Codex can take over 20 s to do
 pub const REFUSED_MAX: u8 = 3;    // this many turns in a row where every action was refused ends the task
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -281,7 +282,7 @@ impl State {
               for i in 0..2 {
                 let s = &self.slots[i];
                 let age = now.saturating_sub(s.since);
-                if (s.st == St::Drain && age > DRAIN_MAX) || (matches!(s.st, St::Busy | St::Warming) && age > SILENT_MAX) { out.push(Effect::Kill(i)); self.lost(i, now, out) }
+                if (s.st == St::Drain && age > DRAIN_MAX) || (s.st == St::Busy && age > SILENT_MAX) || (s.st == St::Warming && age > WARM_MAX) { out.push(Effect::Kill(i)); self.lost(i, now, out) }
             } },
         }
     }

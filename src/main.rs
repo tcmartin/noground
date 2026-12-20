@@ -43,6 +43,7 @@ fn main() {
         Some("run") => {}
         Some("serve") => serving = true,
         Some("proxy") => { if let Err(e) = noground::proxy::serve(&a.next().unwrap_or("127.0.0.1:8788".into())) { eprintln!("{e}"); std::process::exit(1) } return }
+        Some("guard") => std::process::exit(noground::backend::guard(&a.collect::<Vec<_>>())), // keeps a model or speech tool from outliving noground
         Some("hear-codex") => std::process::exit(hear_codex()), // the codex speech engine, started by noground itself
         Some("setup-voice") => { if let Err(e) = noground::ears::setup() { eprintln!("{e}"); std::process::exit(1) } return }
         Some("--version" | "-V" | "version") => { println!("noground {}", env!("CARGO_PKG_VERSION")); return }
