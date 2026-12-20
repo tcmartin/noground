@@ -506,7 +506,7 @@ Local code may refuse or pause any action. It may never choose one. The model ca
 
 | check | how | result |
 |---|---|---|
-| User takes over | Event tap sees a mouse or key event that does not carry our tag | Epoch up, everything in flight dropped, buttons released, mode `Hold`. Resumes only when the user says or types "go on" or presses the resume key. |
+| User takes over | Event tap sees a mouse or key event that does not carry our tag | Epoch up, everything in flight dropped, buttons released, mode `Hold`. Resumes when the user says or types "go on" or presses the resume key, or by itself once the mouse and keyboard have been untouched for `idle_resume` (off by default; set a positive duration to opt in). |
 | Stop | Escape twice within 400 ms, seen by the event tap thread | `HALT` set at once, by that thread. Mode `Stop`. Only a new task restarts. |
 | Core hangs | Actuator sees no heartbeat from the core for 500 ms | Actuator refuses to inject. |
 | Capture stalls | No heartbeat frame for 500 ms | Mode `Hold`. No action runs on an old picture. |
@@ -728,6 +728,7 @@ ShowConfirm(act, label)          Overlay(...)         Say(text)
 | T12 | `ExecDone(h)` | exec `Busy(h)` | exec `Free`. Update `last_act` and the focus record. Pop `h`. Log it in the handoff. |
 | T13 | `UserInput` | mode `Run` or `Hold(Confirm)` or `Hold(Ask)` | `cancel(takeover)`. Mode `Hold(Takeover)`. exec `Free`. |
 | T14 | `Resume` | mode `Hold(Takeover)` | Mode `Run`. Set `dirty`. |
+| T14a | `Tick` | mode `Hold(Takeover)`, `idle_resume` > 0, no user input for `idle_resume` ms | Same as T14, and tell the model it has control again. Every `UserInput` during the takeover restarts the wait. |
 | T15 | `EscEsc` | any mode | `cancel(stop)`. Mode `Stop`. exec `Free`. |
 | T16 | `Steer(text)` | mode `Run` or `Hold(Ask)` | Add to handoff. `cancel(steer)`. Mode `Run`. |
 | T17 | `ReflexMatch(id, p)` | mode `Run`; reflex armed with `ep == epoch`, `fires_left > 0`, before its deadline; exec `Free`; queue empty | `fires_left -= 1`. Build a click at `p` with the current epoch and put it through T8's safety step. |

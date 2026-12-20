@@ -7,7 +7,9 @@ use std::collections::{HashSet, VecDeque};
 struct World { s: State, now: Ms, sent: [Option<(u32, u8)>; 2], checks: Vec<(u32, bool, bool)>, inject: Vec<u32>, yes: Vec<u32>, done: Vec<u32>, asked: Vec<u32>, fresh: Vec<u32>, halted: bool, held: bool, talking: bool, warm: [bool; 2], last: u32, rules: Vec<(u32, bool, Action)>, spent: Vec<u32>, looked: Ms, blind: bool, guesses: u8, loose: bool, task: u32,
     /// Looks since the screen last changed (up to 3); whether one of the model's lines was checked since the last look;
     /// the task ended as stuck; turns in a row where every action was refused; whether a model line got through this turn.
-    calm: u8, tried: bool, stuck: bool, refusals: u8, allowed: bool }
+    calm: u8, tried: bool, stuck: bool, refusals: u8, allowed: bool,
+    /// When the user last touched the mouse or keyboard while noground was running or held for them.
+    touched: Ms }
 
 const REPLIES: &[&[u8]] = &[b"100100\n200200\n", b"r300300\n100100", b"free\n100100\n", b"hit 100100200200 2 5\n", b"w\n100100\n", b"nope\n100100\n", b"ask ok\n", b"done\n", b"I will click it.\n100100\n", b"when 100100200200 k a\nonce 100100200200 300300\n", b"off\n", b"100100\ndone\n"];
 const GATED: P = P { x: 300, y: 300 };
@@ -73,7 +75,14 @@ fn apply(mut w: World, e: E) -> Result<World, String> {
     if let (E::Checked { act, fresh, verdict: Verdict::Refuse(_) }, Some((a, Phase::Checking))) = (&e, &w.s.exec) {
         if a.id == *act && a.epoch == w.s.epoch && (*fresh || a.free) && a.rule == 0 && !a.reflex && !w.allowed { w.refusals = (w.refusals + 1).min(3) }
     }
+    let (tick, took) = (matches!(e, E::Tick), w.s.mode == Mode::Takeover);
+    if matches!(e, E::UserInput) && matches!(w.s.mode, Mode::Run | Mode::Ask | Mode::Confirm(_) | Mode::Takeover) { w.touched = w.now }
     let out = w.s.step(e, w.now);
+    if took && tick && w.s.mode != Mode::Takeover {
+        if w.s.cfg.idle_resume == 0 || w.now < w.touched + w.s.cfg.idle_resume { return Err("I4a gave control back while the user might still be using it".into()) }
+        w.held = false;
+    }
+    if took && tick && w.s.mode == Mode::Takeover && w.s.cfg.idle_resume > 0 && w.now >= w.touched + w.s.cfg.idle_resume { return Err("I4b the user left it alone, yet it did not carry on".into()) }
     if ended.is_some_and(|i| w.s.slots[i].st == St::Drain) { return Err("a session that finished is still marked as busy".into()) }
     if anew { w.task = w.s.epoch } // an action from the task before this one is not this task's business
     if w.s.epoch < before { return Err("epoch went down".into()) }
@@ -146,8 +155,8 @@ fn apply(mut w: World, e: E) -> Result<World, String> {
 }
 
 fn start() -> World {
-    let cfg = Cfg { warm_at: 1, retire_at: 2, rotate: true, gap_max: GAP_MAX, stateless: false };
-    World { s: State::new(cfg), now: 0, sent: [None, None], checks: vec![], inject: vec![], yes: vec![], done: vec![], asked: vec![], fresh: vec![], halted: false, held: false, talking: false, warm: [false; 2], last: 0, rules: vec![], spent: vec![], looked: 0, blind: false, guesses: 0, loose: false, task: 0, calm: 0, tried: false, stuck: false, refusals: 0, allowed: false }
+    let cfg = Cfg { warm_at: 1, retire_at: 2, rotate: true, gap_max: GAP_MAX, stateless: false, idle_resume: 15_000 };
+    World { s: State::new(cfg), now: 0, sent: [None, None], checks: vec![], inject: vec![], yes: vec![], done: vec![], asked: vec![], fresh: vec![], halted: false, held: false, talking: false, warm: [false; 2], last: 0, rules: vec![], spent: vec![], looked: 0, blind: false, guesses: 0, loose: false, task: 0, calm: 0, tried: false, stuck: false, refusals: 0, allowed: false, touched: 0 }
 }
 
 fn depth() -> usize { std::env::var("NG_DEPTH").ok().and_then(|d| d.parse().ok()).unwrap_or(if cfg!(debug_assertions) { 6 } else { 8 }) }

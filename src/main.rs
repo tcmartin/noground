@@ -26,6 +26,7 @@ noground proxy [ADDRESS]  answer OpenAI and Anthropic API requests with Claude C
   --strict          ask before anything that cannot be identified
   --max-turns N     stop after this many looks at the screen (default 200)
   --hold MS         how long a click or key is held (default 6)
+  --idle-resume S   after you take over, carry on once the mouse and keyboard are untouched this many seconds (default 0: wait for \"go on\")
   --record FILE     Mac: save a video with the overlay. Linux: save overlay events, for adding to a video
   --log FILE        save every decision as JSON lines
   --script FILE     replay canned replies instead of using a model (blank line between replies)
@@ -59,7 +60,7 @@ fn main() {
         "local" => Kind::Local { url: g("url", "http://127.0.0.1:8080/v1"), model: g("model", "qwen4-35b-a3b-vision") },
         o => { eprintln!("unknown backend {o}"); std::process::exit(2) }
     } };
-    let mut opts = Opts { cfg: Cfg { rotate: !matches!(kind, Kind::Local { .. } | Kind::Script(_)), gap_max: if f.contains_key("camera") { 700 } else { 8000 }, stateless: matches!(kind, Kind::Local { .. }), ..Cfg::default() }, kind, policy: Policy { apps: g("apps", "").split(',').filter(|s| !s.is_empty()).map(|s| s.trim().into()).collect(), strict: f.contains_key("strict") },
+    let mut opts = Opts { cfg: Cfg { rotate: !matches!(kind, Kind::Local { .. } | Kind::Script(_)), gap_max: if f.contains_key("camera") { 700 } else { 8000 }, stateless: matches!(kind, Kind::Local { .. }), idle_resume: g("idle-resume", "0").parse::<f64>().ok().filter(|s| s.is_finite() && *s > 0.0).map_or(0, |s| (s * 1000.0) as u64), ..Cfg::default() }, kind, policy: Policy { apps: g("apps", "").split(',').filter(|s| !s.is_empty()).map(|s| s.trim().into()).collect(), strict: f.contains_key("strict") },
         max_turns: g("max-turns", if f.contains_key("listen") { "2000" } else { "200" }).parse().unwrap_or(200), hold_ms: g("hold", "6").parse().unwrap_or(6), video: !f.contains_key("no-video"), ahead: !f.contains_key("no-ahead"), speak: f.contains_key("speak"), compact: !f.contains_key("always-full"), log: f.get("log").and_then(|p| std::fs::File::create(p).ok()), once: !f.contains_key("listen") };
     let (hub, rx) = Hub::new();
     let rec = f.get("record").cloned();

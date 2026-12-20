@@ -38,7 +38,7 @@ target/release/noground run "Fill in this form from the note on the left"
 ```
 
 While it works:
-- **Move your mouse** to take over. Say or type "go on" to hand back.
+- **Move your mouse** to take over. Say or type "go on" to hand back. Automatic handback is off by default; for a remote run, opt in with `--idle-resume 15` (15 seconds without mouse or keyboard input).
 - **Escape twice** stops everything.
 - **Hold right Option** to talk, **tap it twice** for hands-free, or press **Ctrl+Option+Space** to type. (Mac)
 - **Say "stop"** to stop, and "yes" or "no" to answer a question.

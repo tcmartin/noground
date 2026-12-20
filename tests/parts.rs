@@ -308,3 +308,27 @@ proptest! {
     let out = child_env([("CODEX_HOME".into(), "/x".into()), ("CLAUDE_CONFIG_DIR".into(), "/y".into()), ("CODEX_API_KEY".into(), "k".into())]);
     assert_eq!(out, [("CODEX_HOME".to_string(), "/x".to_string()), ("CLAUDE_CONFIG_DIR".to_string(), "/y".to_string())]);
 }
+
+#[test] fn after_a_takeover_it_carries_on_once_the_mouse_and_keyboard_are_left_alone() {
+    use noground::sched::{State, Cfg, Event, Mode, Effect};
+    const IDLE_RESUME: u64 = 15_000;
+    let mut s = State::new(Cfg { idle_resume: IDLE_RESUME, ..Cfg::default() });
+    s.step(Event::Task("t".into()), 0);
+    s.step(Event::UserInput, 1000);
+    assert_eq!(s.mode, Mode::Takeover);
+    s.step(Event::Tick, 1000 + IDLE_RESUME - 1);
+    assert_eq!(s.mode, Mode::Takeover, "not yet");
+    s.step(Event::UserInput, 1000 + IDLE_RESUME - 1); // still using it: the wait starts again
+    s.step(Event::Tick, 1000 + IDLE_RESUME + 500);
+    assert_eq!(s.mode, Mode::Takeover, "the wait restarted with the last touch");
+    let effects = s.step(Event::Tick, 1000 + 2 * IDLE_RESUME);
+    assert!(effects.iter().any(|e| matches!(e, Effect::IdleResumed(IDLE_RESUME))));
+    assert_eq!(s.mode, Mode::Run, "left alone long enough");
+    let mut off = State::new(Cfg::default());
+    off.step(Event::Task("t".into()), 0);
+    off.step(Event::UserInput, 10);
+    off.step(Event::Tick, 10_000_000);
+    assert_eq!(off.mode, Mode::Takeover, "0 means only go on resumes");
+    off.step(Event::Resume, 10_000_001);
+    assert_eq!(off.mode, Mode::Run);
+}

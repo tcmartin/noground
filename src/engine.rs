@@ -220,6 +220,11 @@ impl Engine {
         if !matches!(f, Effect::Send { .. }) { self.log(json!({"out": format!("{f:?}")})) }
         match f {
             Effect::Epoch(e) => { self.hub.gate.epoch.store(e, SeqCst); self.checks.clear(); self.moved.clear(); self.waiting = None; self.held.clear(); self.due = 0; self.until = None }
+            Effect::IdleResumed(after_ms) => {
+                self.log(json!({"resumed": "idle", "after_ms": after_ms}));
+                eprintln!("resumed: nobody touched the mouse or keyboard for {} s", after_ms / 1000);
+                self.say("Carrying on");
+            }
             Effect::Halt(h) => { self.hub.gate.halt.store(h, SeqCst); if !h { self.hub.gate.epoch.store(self.state.epoch, SeqCst) } else { self.os.show(json!({"state": "stopped"})) } }
             Effect::Spawn(i, handoff) => self.spawn(i, handoff),
             Effect::Kill(i) => { let mut s = self.slots.lock().unwrap(); s[i].gen += 1; s[i].warm = 0; s[i].s = None }

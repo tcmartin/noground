@@ -65,7 +65,7 @@ pub enum Effect {
     Check(Act), Inject(Act), AskConfirm(u32, String), Show(Action),
     Arm { epoch: u32, action: Action }, Disarm, Rule(Act), DropRules, Look(crate::grammar::P), WatchUntil(crate::grammar::P, u16),
     Epoch(u32),                                // published to the actuator; anything older is void
-    Halt(bool), Ask(String), Finished(String),
+    Halt(bool), IdleResumed(Ms), Ask(String), Finished(String),
     /// The task ended without success: the model was going round in circles. Never shown as done.
     Stuck(String),
 }
@@ -83,8 +83,10 @@ pub struct Memory { pub task: String, pub standing: Vec<String>, pub notes: Vec<
 pub struct Cfg { pub warm_at: u32, pub retire_at: u32, pub rotate: bool,
     pub gap_max: Ms,                           // longest wait between looks while only watching
     /// The model keeps no history, so every turn carries the task and recent actions.
-    pub stateless: bool }
-impl Default for Cfg { fn default() -> Self { Cfg { warm_at: 30, retire_at: 40, rotate: true, gap_max: GAP_MAX, stateless: false } } }
+    pub stateless: bool,
+    /// After a takeover, carry on by itself once the user has not touched the mouse or keyboard for this long. 0: only "go on" resumes.
+    pub idle_resume: Ms }
+impl Default for Cfg { fn default() -> Self { Cfg { warm_at: 30, retire_at: 40, rotate: true, gap_max: GAP_MAX, stateless: false, idle_resume: 0 } } }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct State {
@@ -98,6 +100,8 @@ pub struct State {
     // `judged`: this turn's lines were already compared. `refused`: turns in a row where every action was refused.
     // `allowed`: one of the model's actions from this turn got through.
     wrote: Vec<Action>, prev: Vec<Action>, same: u8, calm: u8, wary: bool, judged: bool, refused: u8, allowed: bool,
+    /// When the user last touched the mouse or keyboard during a takeover.
+    took_at: Ms,
 }
 
 impl State {
@@ -106,7 +110,7 @@ impl State {
         State { mode: Mode::Idle, epoch: 1, slots: [s.clone(), s], active: 0, cfg, queue: VecDeque::new(), exec: None, armed: None, rules: vec![], memory: Memory::default(),
             held: false, drafted: None, parser: Parser::default(), next_id: 0, free: false, acted: false, ended: true, dirty: false, news: false, changed_at: 0, acted_at: 0, sent_at: 0,
             next: Next::Now, gap: GAP_MIN, got: 0, ran: 0, pending: vec![], fresh_slot: true, frame: 0, rules_from: 0, startled: None, doubted: 0,
-            wrote: vec![], prev: vec![], same: 0, calm: 0, wary: false, judged: false, refused: 0, allowed: false }
+            wrote: vec![], prev: vec![], same: 0, calm: 0, wary: false, judged: false, refused: 0, allowed: false, took_at: 0 }
     }
 
     pub fn step(&mut self, ev: Event, now: Ms) -> Vec<Effect> {
@@ -180,8 +184,8 @@ impl State {
             UserInput => if matches!(self.mode, Mode::Run | Mode::Ask | Mode::Confirm(_)) {
                 self.cancel(Some("the user took the mouse or keyboard, then handed it back".into()), now, out);
                 (self.held, self.drafted) = (false, None);
-                self.mode = Mode::Takeover;
-            },
+                (self.mode, self.took_at) = (Mode::Takeover, now);
+            } else if self.mode == Mode::Takeover { self.took_at = now },
             Resume => if self.mode == Mode::Takeover { self.mode = Mode::Run; self.next = Next::Now },
             Stop => { (self.held, self.drafted) = (false, None); self.cancel(None, now, out); self.mode = Mode::Stop; self.pending.clear(); out.push(Effect::Halt(true)) }
             Yes(id) => if self.mode == Mode::Confirm(id) {
@@ -270,7 +274,8 @@ impl State {
             RuleBad { rule, why } => if let Some(i) = self.rules.iter().position(|r| r.id == rule) { self.rules.remove(i); self.pending.push(format!("a rule could not be used: {why}")); self.next = Next::Now },
             ReflexOver { epoch, fired } => if self.armed == Some(epoch) { self.armed = None; self.pending.push(format!("reflex over: fired {fired}")); self.next = Next::Now },
             Until => if matches!(self.next, Next::Until(_)) { self.next = Next::Now },
-            Tick => { if now.saturating_sub(self.sent_at) > RULE_MAX && self.drop_rules(out) { self.pending.push("your rules stopped: too long since your last look".into()); self.next = Next::Now }
+            Tick => { if self.idle_handback(now) { out.push(Effect::IdleResumed(self.cfg.idle_resume)); return }
+              if now.saturating_sub(self.sent_at) > RULE_MAX && self.drop_rules(out) { self.pending.push("your rules stopped: too long since your last look".into()); self.next = Next::Now }
               for i in 0..2 {
                 let s = &self.slots[i];
                 let age = now.saturating_sub(s.since);
@@ -432,6 +437,13 @@ impl State {
             Next::Change => self.acted && now.saturating_sub(self.acted_at) >= CHECK || self.news && now.saturating_sub(self.sent_at) >= (if self.rules.is_empty() { GAP_MIN } else { RULE_GAP }) || quiet && self.dirty && now.saturating_sub(self.sent_at) >= self.gap.max(MURMUR) || now.saturating_sub(self.sent_at) >= POKE,
             Next::At(t) | Next::Until(t) => now >= t,
         }
+    }
+    /// The user took over and then left the mouse and keyboard alone long enough: carry on, as if they had said "go on".
+    pub fn idle_handback(&mut self, now: Ms) -> bool {
+        if self.mode != Mode::Takeover || self.cfg.idle_resume == 0 || now.saturating_sub(self.took_at) < self.cfg.idle_resume { return false }
+        self.pending.push(format!("nobody touched the mouse or keyboard for {} s after the user took over, so you have control again. Look before you act: they may have changed things", self.cfg.idle_resume / 1000));
+        (self.mode, self.next) = (Mode::Run, Next::Now);
+        true
     }
     pub fn can_send(&self, now: Ms) -> bool { self.mode == Mode::Run && self.slots[self.active].st == St::Ready && self.due(now) }
 }

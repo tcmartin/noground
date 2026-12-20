@@ -9,7 +9,7 @@ src = (root/'src/sched.rs').read_text()
 M = [
  ('runs on a changed screen', 'if !fresh && !a.free {', 'if false {'),
  ('skips the confirm box', "Verdict::Confirm(l) => { self.mode = Mode::Confirm(a.id); out.push(Effect::AskConfirm(a.id, l)); self.exec = Some((a, Phase::Confirming)) }", "Verdict::Confirm(_) => { out.push(Effect::Inject(a.clone())); self.exec = Some((a, Phase::Injecting)) }"),
- ('ignores the user taking over', 'self.mode = Mode::Takeover;\n', '\n'),
+ ('ignores the user taking over', '(self.mode, self.took_at) = (Mode::Takeover, now);\n', 'self.took_at = now;\n'),
  ('takeover does not cancel', 'self.cancel(Some("the user took the mouse or keyboard, then handed it back".into()), now, out);', ''),
  ('stop does not stick', 'self.mode = Mode::Stop;', ''),
  ('reflex survives a cancel', 'if self.armed.take().is_some() { out.push(Effect::Disarm) }\n        if self.drop', 'if self.drop'),
