@@ -9,6 +9,10 @@ use std::{io::{BufRead, BufReader, Read, Write}, process::{Child, ChildStdin, Co
 #[derive(Default)]
 pub struct Meaning { draft: Option<String> }
 
+/// Phrases that close noground altogether, said on their own.
+pub const QUIT: &[&str] = &["quit", "quit noground", "close noground", "exit noground"];
+pub fn is_quit(s: &str) -> bool { QUIT.contains(&plain(s).as_str()) }
+
 fn plain(s: &str) -> String { s.to_lowercase().replace('\u{2019}', "'").split(|c: char| !(c.is_alphanumeric() || c == '\'')).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ") }
 
 impl Meaning {
@@ -78,9 +82,15 @@ pub fn listen(hub: Arc<Hub>, os: Arc<dyn Platform>, engine: &str, from: Source) 
         let mut m = Meaning::default();
         for l in BufReader::new(out).lines().map_while(Result::ok) {
             let Ok(v) = serde_json::from_str::<Value>(&l) else { continue };
-            if v.get("ready").is_some() { hub.ears_ready.store(true, SeqCst); eprintln!("listening with {}", v["ready"].as_str().unwrap_or("?")); os.show(json!({"caption": "Listening. Just talk."})); continue }
+            if v.get("ready").is_some() { hub.ears_ready.store(true, SeqCst); eprintln!("listening with {}", v["ready"].as_str().unwrap_or("?")); os.show(json!({"caption": "Listening. Just talk. Say \u{201C}quit noground\u{201D} to close it."})); continue }
             // Our own voice comes back through the microphone. While speaking, only "stop" gets through, unless we said it ourselves.
             if hub.now() < hub.deaf_until.load(SeqCst) && (v["stop"].is_null() || hub.said_stop.load(SeqCst)) { continue }
+            if v["final"].as_str().is_some_and(is_quit) {
+                eprintln!("heard: quit"); hub.stop("heard quit");
+                extern "C" { fn raise(n: i32) -> i32; }
+                unsafe { raise(2) }; // ends the run the same way Ctrl-C does
+                return;
+            }
             let ev = m.of(&v, hub.asking.load(SeqCst));
             for e in ev {
                 match &e {

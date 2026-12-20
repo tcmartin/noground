@@ -9,7 +9,9 @@ pub struct Target { pub app: String, pub role: String, pub labels: Vec<String>, 
     pub silent: bool }
 
 #[derive(Clone, Debug, Default)]
-pub struct Policy { pub apps: Vec<String>, pub strict: bool }
+pub struct Policy { pub apps: Vec<String>, pub strict: bool,
+    /// Wait for the user's yes before risky actions. Off by default: noground then never stops to ask.
+    pub ask: bool }
 
 const RISKY: &[&str] = &["send", "send now", "post", "publish", "reply all", "tweet", "submit", "delete", "remove", "trash", "move to trash", "erase", "empty trash", "discard", "don't save", "format",
     "pay", "buy", "purchase", "place order", "order now", "checkout", "check out", "donate", "transfer", "confirm", "sign in", "log in", "unsubscribe", "uninstall", "reset", "shut down", "restart", "overwrite", "replace"];
@@ -125,6 +127,18 @@ fn unshell(s: &str) -> String {
     out.to_lowercase()
 }
 
+/// What the engine does with an action. Refusals always stand. Without `ask`, nothing waits for a yes,
+/// and an app outside `--apps` is refused instead of asked about.
+pub fn decide(a: &Action, t: &Target, p: &Policy) -> Verdict {
+    match classify(a, t, p) {
+        Verdict::Confirm(_) if !p.ask && !p.apps.is_empty() && !t.app.is_empty() && !p.apps.iter().any(|x| x.eq_ignore_ascii_case(&t.app)) && !matches!(a, Action::Move(_)) =>
+            Verdict::Refuse(format!("only {} may be used", p.apps.join(", "))),
+        Verdict::Confirm(_) if !p.ask => Verdict::Allow,
+        v => v,
+    }
+}
+
+/// Every rule, including the ones that would ask. `decide` turns the asking off unless the user wants it.
 pub fn classify(a: &Action, t: &Target, p: &Policy) -> Verdict {
     use Action::*;
     if let Keys(k) = a {

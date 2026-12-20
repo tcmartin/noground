@@ -327,7 +327,7 @@ impl Engine {
             }
             let mut t = self.os.probe(at.map(|p| Pt { x: p.x / s, y: p.y / s }));
             if let Some(p) = at { if t.labels.iter().all(|l| l.trim().is_empty()) && matches!(a.action, Action::Click(..) | Action::Double(_) | Action::Right(_) | Action::Drag(_)) { let l = self.read_at(&a, p, &f); self.log(json!({"unnamed": [p.x as i32, p.y as i32], "silent": t.silent, "reads": l})); t.labels.extend(l) } }
-            let verdict = safety::classify(&a.action, &t, &self.o.policy);
+            let verdict = safety::decide(&a.action, &t, &self.o.policy);
             self.feed(Event::Checked { act: a.id, fresh: fresh == Fresh::Yes, verdict });
         }
     }
@@ -424,7 +424,7 @@ impl Engine {
                 let mut t = self.os.probe(p.map(|p| Pt { x: p.x / s, y: p.y / s }));
                 t.labels.push(l.clone()); // the words themselves count, even where accessibility is silent
                 if let Some(p) = p { self.log(json!({"named": [l, p.x as i32, p.y as i32]})); self.moved.insert(id, p); self.last = Some(p) }
-                safety::classify(&Action::Click(P { x: 0, y: 0 }, 1), &t, &self.o.policy)
+                safety::decide(&Action::Click(P { x: 0, y: 0 }, 1), &t, &self.o.policy)
             }
         };
         self.feed(Event::Checked { act: id, fresh: true, verdict });

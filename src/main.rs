@@ -13,7 +13,7 @@ noground proxy [ADDRESS]  answer OpenAI and Anthropic API requests with Claude C
   --ssh HOST        run Codex on another of your computers
   --tier NAME       Codex service tier, for example priority
   --url URL         address of a local model, for example http://127.0.0.1:8080/v1
-  --apps A,B        only these apps may be used without asking
+  --apps A,B        only these apps may be used
   --listen          keep running and take instructions by voice, hands-free
   --ears NAME       speech engine: parakeet, whisper, nemotron (Linux), apple (Mac), or any command that follows ears/ears.py
                     (default: parakeet if ears/setup.sh was run, else apple on a Mac)
@@ -23,7 +23,8 @@ noground proxy [ADDRESS]  answer OpenAI and Anthropic API requests with Claude C
   --voice COMMAND   speak with this command instead of the system voice; it gets the text on its input
   --no-ahead        do not teach the model to plan steps it cannot see yet (Mac)
   --no-video        do not show the model recent motion
-  --strict          ask before anything that cannot be identified
+  --ask             wait for your yes before risky actions such as Send, Delete or Buy (off by default)
+  --strict          like --ask, and also ask before anything that cannot be identified
   --max-turns N     stop after this many looks at the screen (default 200)
   --hold MS         how long a click or key is held (default 6)
   --record FILE     Mac: save a video with the overlay. Linux: save overlay events, for adding to a video
@@ -31,7 +32,7 @@ noground proxy [ADDRESS]  answer OpenAI and Anthropic API requests with Claude C
   --script FILE     replay canned replies instead of using a model (blank line between replies)
 
 While it runs: move the mouse to take over, say or type \"go on\" to hand back,
-Escape twice to stop. On a Mac, hold right Option to talk, tap it twice for hands-free,
+Escape twice to stop. Say or type \"quit\" to close noground. On a Mac, hold right Option to talk, tap it twice for hands-free,
 or press Ctrl+Option+Space to type.";
 
 fn main() {
@@ -44,12 +45,19 @@ fn main() {
         Some("setup-voice") => { if let Err(e) = noground::ears::setup() { eprintln!("{e}"); std::process::exit(1) } return }
         Some("--version" | "-V" | "version") => { println!("noground {}", env!("CARGO_PKG_VERSION")); return }
         // Opened from the Finder: wait for something to do, spoken or typed.
-        None if cfg!(target_os = "macos") && std::env::current_exe().is_ok_and(|p| p.to_string_lossy().contains(".app/")) && !std::io::IsTerminal::is_terminal(&std::io::stdout()) => a = vec!["--listen".to_string(), "--strict".into(), "--type".into()].into_iter(),
+        None if cfg!(target_os = "macos") && std::env::current_exe().is_ok_and(|p| p.to_string_lossy().contains(".app/")) && !std::io::IsTerminal::is_terminal(&std::io::stdout()) => {
+            // Use whichever of Claude Code and Codex is installed. If neither is, the setup window offers to install Claude Code.
+            let (home, path) = (std::env::var("HOME").unwrap_or_default(), std::env::var("PATH").unwrap_or_default());
+            let has = |t: &str| noground::backend::installed(t, &home, &path).contains('/');
+            let mut v = vec!["--listen".to_string(), "--type".into()];
+            if !has("claude") { if has("codex") { v.extend(["--backend".into(), "codex".into()]) } else { std::env::set_var("NOGROUND_NO_MODEL", "1") } }
+            a = v.into_iter()
+        }
         _ => { println!("{HELP}"); return }
     }
     let (mut task, mut f) = (String::new(), std::collections::HashMap::new());
     while let Some(x) = a.next() {
-        match x.strip_prefix("--") { Some(k @ ("strict" | "no-video" | "no-ahead" | "speak" | "always-full" | "type" | "listen")) => { f.insert(k.to_string(), String::new()); } Some(k) => { f.insert(k.into(), a.next().unwrap_or_default()); } None => task = x }
+        match x.strip_prefix("--") { Some(k @ ("strict" | "ask" | "no-video" | "no-ahead" | "speak" | "always-full" | "type" | "listen")) => { f.insert(k.to_string(), String::new()); } Some(k) => { f.insert(k.into(), a.next().unwrap_or_default()); } None => task = x }
     }
     let g = |k: &str, d: &str| f.get(k).cloned().unwrap_or(d.into());
     let relay = serving.then(|| noground::relay::Relay::new(Box::new(std::io::stdout())));
@@ -59,7 +67,7 @@ fn main() {
         "local" => Kind::Local { url: g("url", "http://127.0.0.1:8080/v1"), model: g("model", "qwen4-35b-a3b-vision") },
         o => { eprintln!("unknown backend {o}"); std::process::exit(2) }
     } };
-    let mut opts = Opts { cfg: Cfg { rotate: !matches!(kind, Kind::Local { .. } | Kind::Script(_)), gap_max: if f.contains_key("camera") { 700 } else { 8000 }, stateless: matches!(kind, Kind::Local { .. }), ..Cfg::default() }, kind, policy: Policy { apps: g("apps", "").split(',').filter(|s| !s.is_empty()).map(|s| s.trim().into()).collect(), strict: f.contains_key("strict") },
+    let mut opts = Opts { cfg: Cfg { rotate: !matches!(kind, Kind::Local { .. } | Kind::Script(_)), gap_max: if f.contains_key("camera") { 700 } else { 8000 }, stateless: matches!(kind, Kind::Local { .. }), ..Cfg::default() }, kind, policy: Policy { apps: g("apps", "").split(',').filter(|s| !s.is_empty()).map(|s| s.trim().into()).collect(), strict: f.contains_key("strict"), ask: f.contains_key("ask") || f.contains_key("strict") },
         max_turns: g("max-turns", if f.contains_key("listen") { "2000" } else { "200" }).parse().unwrap_or(200), hold_ms: g("hold", "6").parse().unwrap_or(6), video: !f.contains_key("no-video"), ahead: !f.contains_key("no-ahead"), speak: f.contains_key("speak"), compact: !f.contains_key("always-full"), log: f.get("log").and_then(|p| std::fs::File::create(p).ok()), once: !f.contains_key("listen") };
     let (hub, rx) = Hub::new();
     let rec = f.get("record").cloned();
@@ -80,7 +88,7 @@ fn run(hub: std::sync::Arc<Hub>, rx: std::sync::mpsc::Receiver<In>, opts: Opts, 
     let os = Mac::start(hub.clone(), rec.as_deref());
     std::thread::spawn(move || {
         let t = std::time::Instant::now();
-        while hub.latest().is_none() { if t.elapsed().as_secs() > 600 { eprintln!("no picture of the screen; check the Screen Recording permission"); std::process::exit(3) } std::thread::sleep(std::time::Duration::from_millis(20)) }
+        while hub.latest().is_none() { if t.elapsed().as_secs() > 600 && std::env::var_os("NOGROUND_SETTING_UP").is_none() { eprintln!("no picture of the screen; check the Screen Recording permission"); std::process::exit(3) } std::thread::sleep(std::time::Duration::from_millis(20)) }
         hub.send(Event::Prepare);
         if !task.is_empty() { hub.send(Event::Task(task)) }
         let _ears = ears.and_then(|want| {
@@ -116,7 +124,7 @@ fn run(hub: std::sync::Arc<Hub>, rx: std::sync::mpsc::Receiver<In>, opts: Opts, 
     });
     // Lines typed into the terminal steer the model while it works.
     let h = hub.clone();
-    std::thread::spawn(move || for l in std::io::stdin().lines().map_while(Result::ok) { match l.trim() { "" => {} "stop" => h.stop("typed stop"), "go on" => h.send(Event::Resume), o => match o.split_once(' ') { Some(("yes", n)) => h.send(Event::Yes(n.parse().unwrap_or(0))), Some(("no", n)) => h.send(Event::No(n.parse().unwrap_or(0))), _ => h.send(Event::Steer(o.into())) } } });
+    std::thread::spawn(move || for l in std::io::stdin().lines().map_while(Result::ok) { match l.trim() { "" => {} "stop" => h.stop("typed stop"), q if noground::ears::is_quit(q) => { h.stop("typed quit"); extern "C" { fn raise(n: i32) -> i32; } unsafe { raise(2) }; return } "go on" => h.send(Event::Resume), o => match o.split_once(' ') { Some(("yes", n)) => h.send(Event::Yes(n.parse().unwrap_or(0))), Some(("no", n)) => h.send(Event::No(n.parse().unwrap_or(0))), _ => h.send(Event::Steer(o.into())) } } });
     println!("{:#?}", Engine::new(hub, rx, os, opts).run());
 }
 

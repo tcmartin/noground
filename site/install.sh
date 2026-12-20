@@ -75,8 +75,12 @@ case "$ASSET" in
     # Only this app; it is signed and notarized.
     xattr -dr com.apple.quarantine "$DEST/noground.app" 2>/dev/null || true
     say "Installed $DEST/noground.app"
-    say "Open it once, then allow noground under Accessibility and Screen Recording"
-    say "in System Settings, Privacy & Security. It needs Claude Code or Codex signed in."
+    if [ -z "${NOGROUND_NO_OPEN:-}" ]; then
+      say "Opening noground. Its setup window walks you through the rest."
+      open "$DEST/noground.app" || say "Open $DEST/noground.app to finish setting up."
+    else
+      say "Open $DEST/noground.app to finish setting up."
+    fi
     ;;
   *)
     DEST="$HOME/.local/bin"

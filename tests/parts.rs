@@ -150,9 +150,29 @@ fn act(s: &str) -> Action { match Parser::default().feed(format!("{s}\n").as_byt
     assert!(ask("300300", &Target { labels: vec!["Send".into()], ..quiet.clone() })); assert!(!ask("300300", &Target { labels: vec!["Save draft".into()], ..quiet.clone() }));
     let pw = Target { secure_field: true, ..Default::default() };
     for a in ["t hunter2", "k h u n"] { assert!(matches!(classify(&act(a), &pw, &pol), Verdict::Refuse(_)), "{a}") }
-    let only = Policy { apps: vec!["TextEdit".into()], strict: false };
+    let only = Policy { apps: vec!["TextEdit".into()], strict: false, ask: true };
     assert!(matches!(classify(&act("100100"), &t("Safari", "x"), &only), Verdict::Confirm(_)));
     assert_eq!(classify(&act("100100"), &t("TextEdit", "x"), &only), Verdict::Allow);
+}
+#[test] fn nothing_waits_for_a_yes_unless_asked_to() {
+    let t = |app: &str, l: &str| Target { app: app.into(), role: "AXButton".into(), labels: vec![l.into()], ..Default::default() };
+    let free = Policy::default(); let ask = Policy { ask: true, ..Default::default() };
+    // Risky buttons, chat Enter, unknown places: asked about only with --ask.
+    for (a, tg) in [("100100", t("Mail", "Send")), (r"t hello\n", Target { app: "Messages".into(), ..Default::default() }), ("k cmd+w", t("Safari", "")), ("300300", Target { silent: true, ..Default::default() })] {
+        assert_eq!(decide(&act(a), &tg, &free), Verdict::Allow, "{a}");
+        assert!(matches!(decide(&act(a), &tg, &ask), Verdict::Confirm(_)), "{a} with --ask");
+    }
+    // Refusals stand either way.
+    let pw = Target { secure_field: true, ..Default::default() };
+    for p in [&free, &ask] {
+        assert!(matches!(decide(&act("t hunter2"), &pw, p), Verdict::Refuse(_)));
+        assert!(matches!(decide(&act("k cmd+ctrl+q"), &t("Finder", ""), p), Verdict::Refuse(_)));
+    }
+    // An app outside --apps is refused instead of asked about; inside it, all goes.
+    let only = Policy { apps: vec!["TextEdit".into()], ..Default::default() };
+    assert!(matches!(decide(&act("100100"), &t("Safari", "x"), &only), Verdict::Refuse(_)));
+    assert_eq!(decide(&act("100100"), &t("TextEdit", "Delete"), &only), Verdict::Allow);
+    assert_eq!(decide(&act("m100100"), &t("Safari", "x"), &only), Verdict::Allow);
 }
 #[test] fn only_logins_and_own_computers() {
     use serde_json::json;

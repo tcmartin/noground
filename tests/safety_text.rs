@@ -24,7 +24,7 @@ fn quitting_and_closing_always_ask() {
     for k in ["k cmd+q", "k cmd+w", "k ctrl+w", "k ctrl+q", "k alt+f4", "k ctrl+f4"] { assert!(asked(k, "TextEdit"), "{k}") }
     for k in ["k cmd+s", "k cmd+t", "k ctrl+t", "k tab"] { assert!(!asked(k, "TextEdit"), "{k}") }
     // Switching apps is only a question when the user limited which apps may be used.
-    let only = Policy { apps: vec!["TextEdit".into()], strict: false };
+    let only = Policy { apps: vec!["TextEdit".into()], strict: false, ask: true };
     assert!(matches!(classify(&act("k cmd+tab"), &target("TextEdit"), &only), Verdict::Confirm(_)));
     assert_eq!(classify(&act("k cmd+tab"), &target("TextEdit"), &Policy::default()), Verdict::Allow);
 }

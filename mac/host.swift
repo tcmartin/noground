@@ -29,6 +29,74 @@ func askPermissions() {
     a.addButton(withTitle: "Open System Settings"); a.addButton(withTitle: "Quit")
     if a.runModal() == .alertFirstButtonReturn { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?" + (ax ? (scr ? "Privacy" : "Privacy_ScreenCapture") : "Privacy_Accessibility"))!) }
 }
+/// The first-run window. It lists what noground still needs, fixes each with one click, and restarts noground when
+/// they are done, because macOS only applies Screen Recording to a fresh start. Nothing else runs until then.
+final class Setup: NSObject {
+    static let me = Setup()
+    var win: NSWindow?, timer: Timer?, rows: [(check: () -> Bool, mark: NSTextField, button: NSButton)] = [], start: NSButton!
+    var axOK: Bool { AXIsProcessTrusted() }
+    var screenOK: Bool { CGPreflightScreenCaptureAccess() }
+    /// Rust looks for Claude Code and Codex before it starts; this looks again after the user installs one.
+    var modelOK: Bool {
+        if ProcessInfo.processInfo.environment["NOGROUND_NO_MODEL"] == nil { return true }
+        let h = NSHomeDirectory()
+        return ["claude", "codex"].contains { t in ["\(h)/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "\(h)/.npm-global/bin", "\(h)/.bun/bin", "\(h)/.claude/local"].contains { FileManager.default.isExecutableFile(atPath: "\($0)/\(t)") } }
+    }
+    var needed: Bool { !(axOK && screenOK && modelOK) }
+
+    func show() {
+        setenv("NOGROUND_SETTING_UP", "1", 1) // so Rust waits for the user instead of giving up on the screen
+        NSApp.setActivationPolicy(.regular); NSApp.activate(ignoringOtherApps: true)
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 330), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        w.title = "Set up noground"; w.isReleasedWhenClosed = false
+        let title = NSTextField(labelWithString: "Set up noground"); title.font = .systemFont(ofSize: 22, weight: .bold)
+        let sub = NSTextField(wrappingLabelWithString: "Three steps, about a minute. noground runs through your own Claude Code or Codex. It needs no API key.")
+        sub.textColor = .secondaryLabelColor
+        let stack = NSStackView(views: [title, sub]); stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 14
+        stack.setCustomSpacing(22, after: sub)
+        for (label, button, check, act) in [
+            ("Claude Code or Codex is installed", "Install Claude Code", { self.modelOK }, #selector(installModel)),
+            ("noground may use the mouse and keyboard", "Allow", { self.axOK }, #selector(allowAX)),
+            ("noground may see the screen", "Allow", { self.screenOK }, #selector(allowScreen)),
+        ] as [(String, String, () -> Bool, Selector)] {
+            let mark = NSTextField(labelWithString: ""); mark.font = .systemFont(ofSize: 16, weight: .bold); mark.widthAnchor.constraint(equalToConstant: 22).isActive = true
+            let text = NSTextField(labelWithString: label); text.font = .systemFont(ofSize: 14)
+            let b = NSButton(title: button, target: self, action: act); b.bezelStyle = .rounded
+            let row = NSStackView(views: [mark, text, NSView(), b]); row.spacing = 8; row.widthAnchor.constraint(equalToConstant: 470).isActive = true
+            stack.addArrangedSubview(row); rows.append((check, mark, b))
+        }
+        let note = NSTextField(wrappingLabelWithString: "macOS shows a switch for noground in System Settings. Turn it on, then come back here.")
+        note.textColor = .secondaryLabelColor; note.font = .systemFont(ofSize: 12)
+        start = NSButton(title: "Start noground", target: self, action: #selector(restart)); start.bezelStyle = .rounded; start.keyEquivalent = "\r"
+        let quit = NSButton(title: "Quit", target: self, action: #selector(quitSetup)); quit.bezelStyle = .rounded
+        let bottom = NSStackView(views: [NSView(), quit, start]); bottom.widthAnchor.constraint(equalToConstant: 470).isActive = true
+        stack.setCustomSpacing(18, after: stack.arrangedSubviews.last!); stack.addArrangedSubview(note); stack.addArrangedSubview(bottom)
+        stack.edgeInsets = NSEdgeInsets(top: 24, left: 25, bottom: 22, right: 25); w.contentView = stack
+        w.center(); w.makeKeyAndOrderFront(nil); win = w
+        refresh(); timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in self.refresh() }
+    }
+    func refresh() {
+        for r in rows { let ok = r.check(); r.mark.stringValue = ok ? "✓" : "○"; r.mark.textColor = ok ? .systemGreen : .tertiaryLabelColor; r.button.isHidden = ok }
+        // Screen Recording often reads as off until noground restarts, so only the other two must be done to go on.
+        start.isEnabled = axOK && modelOK
+    }
+    @objc func installModel() {
+        // Anthropic's own installer, then Claude Code itself, which signs the user in.
+        let f = NSTemporaryDirectory() + "install-claude-code.command"
+        try? "#!/bin/zsh\ncurl -fsSL https://claude.ai/install.sh | bash && echo && echo 'Sign in below, then go back to noground.' && ~/.local/bin/claude\n".write(toFile: f, atomically: true, encoding: .utf8)
+        chmod(f, 0o755); NSWorkspace.shared.open(URL(fileURLWithPath: f))
+    }
+    @objc func allowAX() { _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary); settings("Privacy_Accessibility") }
+    @objc func allowScreen() { _ = CGRequestScreenCaptureAccess(); settings("Privacy_ScreenCapture") }
+    func settings(_ pane: String) { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)")!) }
+    @objc func restart() {
+        let b = Bundle.main.bundlePath
+        if b.hasSuffix(".app") { for k in ["NOGROUND_SETUP", "NOGROUND_SETTING_UP", "NOGROUND_NO_MODEL"] { unsetenv(k) }; let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/open"); p.arguments = ["-n", b]; try? p.run(); p.waitUntilExit() }
+        else { fputs("setup is done; run noground again\n", stderr) }
+        exit(0)
+    }
+    @objc func quitSetup() { exit(0) }
+}
 final class Host: NSObject, SCStreamOutput, SCStreamDelegate, SCRecordingOutputDelegate {
     static let me = Host()
     var onFrame: ScreenFn!, onUser: UserFn!, onText: TextFn!
@@ -42,11 +110,12 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate, SCRecordingOutputD
     func say(_ s: String) { s.withCString { onText($0) } }
 
     func start() {
+        if Setup.me.needed || ProcessInfo.processInfo.environment["NOGROUND_SETUP"] != nil { return Setup.me.show() } // NOGROUND_SETUP=1 shows it anyway
         let s = NSScreen.main!
         scale = s.backingScaleFactor; size = s.frame.size
         Overlay.me.open(on: s)
         Watcher.me.start()
-        if ProcessInfo.processInfo.environment["NOGROUND_OPEN_TYPING"] != nil { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { if Overlay.me.input == nil { Overlay.me.typeHere() } } }
+        if ProcessInfo.processInfo.environment["NOGROUND_OPEN_TYPING"] != nil { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { if Overlay.me.input == nil { Overlay.me.typeHere() }; Overlay.me.show(["caption": "Type what to do. To close noground, type quit, or use its icon in the menu bar."]) } }
         // Let the overlay window reach the window server first, so it can be left out of the capture.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { Task { do { try await self.capture() } catch { fputs("capture failed: \(error)\n", stderr); DispatchQueue.main.async { askPermissions(); exit(3) } } } }
     }
@@ -278,6 +347,7 @@ final class Voice {
         let k = s.lowercased().trimmingCharacters(in: .punctuationCharacters)
         fputs("heard: \(s)\n", stderr)
         if isStop(k) { return Host.me.onUser(4) }
+        if ["quit", "quit noground", "close noground", "exit noground"].contains(k) { return Overlay.me.menuQuit() }
         if let id = Watcher.me.confirm {
             if ["yes", "do it", "send it", "go ahead", "yeah", "yep"].contains(k) { Overlay.me.closeBox(); return Host.me.say("yes \(id)") }
             if ["no", "cancel", "don't", "nope"].contains(k) { Overlay.me.closeBox(); return Host.me.say("no \(id)") }

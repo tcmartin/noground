@@ -17,15 +17,15 @@ curl -fsSL https://tcmartin.github.io/noground/install.sh | sh
 ## What you need
 
 - A Mac with Apple silicon on macOS 15 or later, or Linux with an X11 screen
-- [Claude Code](https://claude.com/claude-code), signed in. **Use version 2.1.346 or newer: it answers about twice as fast as 2.1.312** (514 ms against 1,043 ms here)
+- [Claude Code](https://claude.com/claude-code) or Codex, signed in. On a Mac, the setup window installs Claude Code for you if neither is there. **Use version 2.1.346 or newer: it answers about twice as fast as 2.1.312** (514 ms against 1,043 ms here)
 - Heavy automated use may count against your plan differently from everyday use. Check [Anthropic's terms](https://code.claude.com/docs/en/legal-and-compliance) for your case
-- Rust, and Xcode's command line tools on a Mac
+- To build it yourself: Rust, and Xcode's command line tools on a Mac
 
 It sends a picture about once a second while it works, so it uses your plan's allowance quickly. `--max-turns` sets a limit.
 
 ## Use it
 
-Build it first (see [Build and test](#build-and-test)). On a Mac, open it once and allow **noground** under Accessibility and Screen Recording in System Settings, Privacy & Security.
+On a Mac, the one-line install opens noground for you. The first time, a setup window shows the three things it needs (Claude Code or Codex, control of the mouse and keyboard, and a view of the screen), with a button for each, and restarts noground when they are done. Then type or say what to do.
 
 ```bash
 open dist/noground.app --args run "Open my notes and make a packing list for Duluth"
@@ -39,10 +39,10 @@ target/release/noground run "Fill in this form from the note on the left"
 
 While it works:
 - **Move your mouse** to take over. Say or type "go on" to hand back.
-- **Escape twice** stops everything.
+- **Escape twice** stops the task. **Say or type "quit"** closes noground, or use **Quit noground** in its menu bar icon.
 - **Hold right Option** to talk, **tap it twice** for hands-free, or press **Ctrl+Option+Space** to type. (Mac)
 - **Say "stop"** to stop, and "yes" or "no" to answer a question.
-- **Enter or Escape** answers a yes/no box. It asks before buttons such as Send, Delete or Pay.
+- noground does not stop to ask before acting. With `--ask` it asks before buttons such as Send, Delete or Pay, and **Enter or Escape** answers the yes/no box.
 
 To start by voice instead of a typed task, run it with `--listen` and just talk. Run `noground setup-voice` once to use a better speech model on your own computer: Parakeet, on a Mac or on Linux with an NVIDIA card. Any other engine works too, as long as it follows `ears/ears.py`.
 
@@ -109,7 +109,8 @@ noground itself runs inside the sandbox, next to the screen: it watches, clicks,
 A checker runs the real scheduler through every order of events up to seven steps deep (54 million steps) and confirms, among other things, that nothing runs after you take over or stop, that no action runs on a screen that changed under it, and that a paused action runs only after your yes. It also confirms that nothing is clicked while you are still talking. Rules can only do what Claude wrote, stop the moment you take over, and never run for more than a minute without a new look. It also confirms that Claude stops when something unexpected appears, is told when an interrupted action may have gone through, and does not finish before seeing the result. Twenty-one bugs planted on purpose are all caught.
 
 That does not cover everything:
-- The pause before risky buttons depends on their words. On a Mac, noground asks the app for the button's name and, if there is none, reads it off the screen. A button with only an icon has no words. Use `--strict` to be asked about those too.
+- noground does not stop to ask before it acts. Add `--ask` to have it wait for your yes before risky buttons such as Send, Delete or Buy, Enter in a chat app, or closing a window. That check depends on the buttons' words: on a Mac, noground asks the app for the button's name and, if there is none, reads it off the screen. A button with only an icon has no words. Use `--strict` to be asked about those too.
+- Some things are never done, with or without `--ask`: typing into a password field, shortcuts that lock the screen or log you out, and terminal commands that erase disks or files. With `--apps`, other apps are refused.
 - On a Mac, password fields are blacked out of every picture before the model or anything else in noground sees it. noground checks the field with keyboard focus for each frame. If that field is a password field it cannot measure, or the app does not answer in time, noground holds the frame back and says "Paused: a password field is on screen" until focus moves away. Other password fields in the front window are found by a quick background scan, so a large page or a field that just moved can slip through for a moment. A password shown as plain text stays hidden only while its field keeps focus. Fields that an app does not report as password fields, such as ones drawn by a game or a remote desktop, are not hidden. Only the front app's focused window is scanned, and the `--record` demo video is not masked (it stays on your Mac).
 - On Linux, password fields are not hidden. X11 gives noground no way to find them, so do not show it a screen with a password on it.
 - **Versions before 0.3.0 could press Send or Delete without asking** when the app was too busy to name the button. Please update.

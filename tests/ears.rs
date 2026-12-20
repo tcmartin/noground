@@ -1,4 +1,4 @@
-use noground::{ears::Meaning, sched::Event::*};
+use noground::{ears::{is_quit, Meaning}, sched::Event::*};
 use serde_json::json;
 
 #[test] fn words_become_the_right_events() {
@@ -22,4 +22,9 @@ use serde_json::json;
     // A longer sentence is never an approval, even if it starts with yes, and it does not start anything while the question is open.
     assert_eq!(m.of(&json!({"draft": "yes but change the subject"}), 7), []);
     assert_eq!(m.of(&json!({"final": "yes but change the subject"}), 7), [Steer("yes but change the subject".into())]);
+}
+
+#[test] fn quit_closes_noground_only_when_said_alone() {
+    for t in ["quit", "Quit.", "quit noground", "Close noground!", "exit noground"] { assert!(is_quit(t), "{t}") }
+    for t in ["quit Safari", "don't quit", "quit the app and open Mail", "stop", ""] { assert!(!is_quit(t), "{t}") }
 }
