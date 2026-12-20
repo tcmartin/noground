@@ -17,7 +17,8 @@ noground proxy [ADDRESS]  answer OpenAI and Anthropic API requests with Claude C
   --listen          keep running and take instructions by voice, hands-free
   --ears NAME       speech engine: codex (OpenAI transcription through your Codex ChatGPT login, nothing to install),
                     parakeet, whisper, nemotron (Linux), apple (Mac), or any command that follows ears/ears.py
-                    (default: codex if Codex is signed in with ChatGPT, else parakeet if setup-voice was run, else apple on a Mac)
+                    (default: codex if Codex is signed in with ChatGPT, with parakeet listening until Codex connects
+                    if setup-voice was run; else parakeet; else apple on a Mac)
   --camera default  also show the model your camera; or a command that writes raw 640x360 BGRA frames
   --always-full     send the full picture every time, even if little changed
   --speak           say replies and questions out loud

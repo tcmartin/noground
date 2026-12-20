@@ -44,7 +44,7 @@ While it works:
 - **Say "stop"** to stop, and "yes" or "no" to answer a question.
 - noground does not stop to ask before acting. With `--ask` it asks before buttons such as Send, Delete or Pay, and **Enter or Escape** answers the yes/no box.
 
-To start by voice instead of a typed task, run it with `--listen` and just talk. Run `noground setup-voice` once to use a better speech model on your own computer: Parakeet, on a Mac or on Linux with an NVIDIA card. Any other engine works too, as long as it follows `ears/ears.py`.
+To start by voice instead of a typed task, run it with `--listen` and just talk. If Codex is signed in with ChatGPT, noground hears you through OpenAI's transcription on that login, with nothing else to install and no API key. Codex can take 15 seconds or more to connect, so a local engine listens until it is ready, and takes over again if Codex drops. Run `noground setup-voice` once to set up that local engine: Parakeet, on a Mac or on Linux with an NVIDIA card. Without it, a Mac uses Apple's recognizer. Any other engine works too, as long as it follows `ears/ears.py`.
 
 `--speak` reads replies out loud, and `--voice COMMAND` uses any speech program you like for that.
 
