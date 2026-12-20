@@ -13,6 +13,8 @@ pub struct Chord { pub cmd: bool, pub ctrl: bool, pub alt: bool, pub shift: bool
 pub enum Action {
     Click(P, u16), Double(P), Right(P), Move(P), Drag(Vec<P>), Scroll(P, i32, i32),
     Keys(Vec<Chord>), Type(String),
+    /// Bring a running macOS app to the front by its exact displayed name.
+    Front(String),
     /// Click, or just wait for, the thing with this text on it. It may not be on the screen yet.
     Name(String), See(String),
     /// Wait without looking: so long after the last timed line, or until the clock shows this second (tenths).
@@ -29,7 +31,7 @@ impl Action {
     pub fn yields(&self) -> bool { matches!(self, Action::Look(_) | Action::Wait(_) | Action::Until(..) | Action::Ask(_) | Action::Done(_)) }
     /// Reaches the computer as mouse or keyboard input.
     pub fn is_input(&self) -> bool {
-        matches!(self, Action::Click(..) | Action::Double(_) | Action::Right(_) | Action::Move(_) | Action::Drag(_) | Action::Scroll(..) | Action::Keys(_) | Action::Type(_) | Action::Name(_) | Action::See(_) | Action::Pause(_) | Action::At(_))
+        matches!(self, Action::Click(..) | Action::Double(_) | Action::Right(_) | Action::Move(_) | Action::Drag(_) | Action::Scroll(..) | Action::Keys(_) | Action::Type(_) | Action::Front(_) | Action::Name(_) | Action::See(_) | Action::Pause(_) | Action::At(_))
     }
     pub fn point(&self) -> Option<P> {
         match self {
@@ -87,6 +89,7 @@ impl Action {
             Action::Note(t) => format!("note {}", escape(t)),
             Action::Done(t) if t.is_empty() => "done".into(),
             Action::Done(t) => format!("done {}", escape(t)),
+            Action::Front(t) => format!("front {}", escape(t)),
         }
     }
 }
@@ -131,7 +134,7 @@ fn is_prose(b: &[u8]) -> bool {
     let Ok(s) = std::str::from_utf8(b) else { return false };
     s.starts_with(|c: char| c.is_ascii_uppercase()) && s.split_whitespace().count() >= 3 && !s.split_whitespace().next().is_some_and(|w| VERBS.contains(&w.to_lowercase().as_str()))
 }
-const VERBS: &[&str] = &["t", "k", "w", "c", "p", "at", "see", "d", "r", "m", "g", "s", "z", "until", "hit", "when", "once", "off", "free", "say", "mark", "box", "ask", "note", "done"];
+const VERBS: &[&str] = &["t", "k", "w", "c", "p", "at", "see", "d", "r", "m", "g", "s", "z", "until", "hit", "when", "once", "off", "free", "say", "mark", "box", "ask", "note", "done", "front"];
 
 fn digits3(s: &str) -> Option<(u16, &str)> {
     let h = s.get(..3)?;
@@ -171,6 +174,7 @@ fn parse(s: &str) -> Option<Action> {
         ("see", Some(t)) => return unescape(t).filter(|t| !t.trim().is_empty() && t.chars().count() <= 80).map(See),
         ("say", Some(t)) => return unescape(t).map(Say),
         ("ask", Some(t)) => return unescape(t).map(Ask),
+        ("front", Some(t)) => return unescape(t).filter(|t| !t.trim().is_empty() && !t.contains('\0') && t.chars().count() <= 80).map(|t| Front(t.trim().into())),
         ("note", Some(t)) => return unescape(t).map(Note),
         ("k", Some(c)) => return c.split(' ').map(chord).collect::<Option<Vec<_>>>().map(Keys),
         ("until", Some(r)) => { let (p, r) = point(r)?; return Some(Until(p, if r.is_empty() { 5000 } else { millis(r.strip_prefix(' ')?)? })) }

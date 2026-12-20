@@ -92,7 +92,11 @@ pub struct Engine {
 
 /// Small local models get a shorter set of instructions, and points in thousandths.
 /// Measured on Qwen 4: aim within 1 pixel in thousandths, off by about 160 when asked for pixels.
-pub fn prompt(kind: &Kind) -> String { if matches!(kind, Kind::Local { .. }) { include_str!("prompt_local.txt") } else { include_str!("prompt.txt") }.into() }
+pub fn prompt(kind: &Kind) -> String {
+    let rules = if matches!(kind, Kind::Local { .. }) { include_str!("prompt_local.txt") } else { include_str!("prompt.txt") };
+    if cfg!(target_os = "macos") { return rules.into() }
+    rules.split_inclusive('\n').filter(|line| !line.starts_with("front App Name")).collect()
+}
 
 /// The instructions for this run. Unless the user asked to be asked (`--ask`), the model is told to make the
 /// obvious choices itself instead of stopping to ask: a question nobody answers leaves the task sitting still.
