@@ -12,7 +12,7 @@ from . import __version__
 ASSET = "noground-x86_64-unknown-linux-musl"
 REPO = "tcmartin/noground"
 # The SHA-256 of the released agent for this version, filled in when the release is made.
-SHA256 = ""
+SHA256 = "a460a7f9a4b199f54ebe051096276adfae9fdcd1e4f29abc94e6a5425cd5dcc8"
 
 
 def agent_path(path: str | None = None) -> str:
