@@ -79,7 +79,12 @@ pub fn ended(t: &str) -> bool { t.trim_end_matches(['"', '\'', ')', '\u{201D}'])
 
 /// Decides which key to press, from what the screen shows. Times are in milliseconds.
 #[derive(Default)]
-pub struct Driver { seen: String, changed: u64, tapped: u64, sent: Option<u64>, last: String, ready: bool, trusted: u64 }
+pub struct Driver { seen: String, changed: u64, tapped: u64, sent: Option<u64>, last: String, ready: bool, trusted: u64,
+    /// What the box held when its last sentence was passed on as final; later words in the same box come after it.
+    given: String }
+
+/// The words after the part already passed on.
+fn after<'a>(t: &'a str, given: &str) -> &'a str { if given.is_empty() { t } else { t.strip_prefix(given).unwrap_or(t).trim() } }
 
 impl Driver {
     /// `quiet`: how long the room has been quiet, or None when no sound comes in.
@@ -90,13 +95,22 @@ impl Driver {
         let mut out = vec![];
         if s.recording && !self.ready { self.ready = true; out.push(Act::Say(json!({"ready": "claude"}))) }
         // Words were sent: wait for the hook to hand them over (a few seconds at most).
-        if let Some(t) = self.sent { if now < t + 4000 { return out } self.sent = None }
+        if let Some(t) = self.sent { if now < t + 4000 { return out } self.sent = None; self.given.clear() }
         if s.recording {
-            if s.text.is_empty() { self.seen.clear(); return out }
-            if s.text != self.seen { self.seen = s.text.clone(); self.changed = now; out.push(Act::Say(json!({"draft": s.text}))); return out }
+            if s.text.is_empty() { self.seen.clear(); self.given.clear(); return out }
+            if s.text != self.seen {
+                self.seen = s.text.clone(); self.changed = now;
+                let new = after(&s.text, &self.given).to_string();
+                if new.is_empty() { return out }
+                out.push(Act::Say(json!({"draft": new})));
+                // The speech service closed the sentence: noground may act on it now, without waiting for it to be sent.
+                if ended(&new) { out.push(Act::Say(json!({"final": new}))); self.given = s.text.clone(); }
+                return out
+            }
             let still = now - self.changed;
             let done = if ended(&s.text) { still >= STILL_END } else { still >= STILL && quiet.is_none_or(|q| q >= QUIET) };
             if done { self.sent = Some(now); self.seen.clear(); out.push(Act::Keys(SPACE)) }
+            // Words after a finished sentence that never got their own ending wait for the long pause, like any other.
             return out
         }
         // The microphone is off. A refused message comes back into the box; anything else in it was never sent.
@@ -113,8 +127,9 @@ impl Driver {
     pub fn heard(&mut self, text: &str) -> Vec<Act> {
         self.sent = None;
         self.last = text.to_string();
-        let t = text.trim();
-        if t.is_empty() { return vec![] }
+        let t = after(text.trim(), &self.given).to_string();
+        self.given.clear();
+        if t.is_empty() { return vec![] } // all of it was passed on already
         vec![Act::Say(json!({"final": t}))]
     }
 }
@@ -198,6 +213,7 @@ mod run {
         c.arg("guard").arg(&claude)
             .args(["--model", "haiku", "--setting-sources", "", "--settings"]).arg(&conf)
             .args(["--strict-mcp-config", "--tools", ""])
+            .args(std::env::var("NOGROUND_CLAUDE_DEBUG_FILE").map(|f| vec!["--debug-file".to_string(), f]).unwrap_or_default())
             .current_dir(&dir)
             .env_clear().envs(crate::keyguard::child_env(std::env::vars())).env("TERM", "xterm-256color")
             .stdin(Stdio::from(slave.try_clone().map_err(|e| e.to_string())?))
@@ -213,14 +229,18 @@ mod run {
         let keys = Arc::new(Mutex::new(master.try_clone().map_err(|e| e.to_string())?));
 
         let screen = Arc::new(Mutex::new(vt100::Parser::new(ROWS, COLS, 0)));
+        // Each burst Claude Code draws wakes the loop at once, so a word is passed on as soon as it is on screen.
+        let (drawn, wake) = std::sync::mpsc::channel::<()>();
+        let hooked = drawn.clone();
         { let (screen, keys, mut r) = (screen.clone(), keys.clone(), master);
             std::thread::spawn(move || { let mut b = [0u8; 8192]; while let Ok(n) = r.read(&mut b) { if n == 0 { break }
                 for a in answers(&b[..n]) { let _ = keys.lock().unwrap().write_all(a); }
                 screen.lock().unwrap().process(&b[..n]);
+                let _ = drawn.send(());
             } }); }
         let heard = Arc::new(Mutex::new(Vec::<String>::new()));
         { let heard = heard.clone(); std::thread::spawn(move || for c in listener.incoming().flatten() {
-            let mut s = String::new(); let mut c = c; let _ = c.read_to_string(&mut s); heard.lock().unwrap().push(s);
+            let mut s = String::new(); let mut c = c; let _ = c.read_to_string(&mut s); heard.lock().unwrap().push(s); let _ = hooked.send(());
         }); }
         // The sound noground sends: only its loudness is used, to tell when the user stopped talking. Its end is our end.
         let t0 = Instant::now();
@@ -239,7 +259,8 @@ mod run {
         let mut d = Driver::default();
         let (debug, mut was) = (std::env::var_os("NOGROUND_CLAUDE_DEBUG").is_some(), Screen::default());
         let result = loop {
-            std::thread::sleep(Duration::from_millis(50));
+            let _ = wake.recv_timeout(Duration::from_millis(50));
+            while wake.try_recv().is_ok() {} // one look at the screen covers every burst so far
             if over.load(SeqCst) == 1 { break Ok(()) }
             if let Ok(Some(st)) = child.try_wait() { break Err(format!("Claude Code stopped ({st})")) }
             let now = t0.elapsed().as_millis() as u64;
@@ -254,7 +275,7 @@ mod run {
             let mut failed = None;
             for a in acts { match a {
                 Act::Keys(k) => { let _ = keys.lock().unwrap().write_all(k.as_bytes()); }
-                Act::Say(v) => line(&v),
+                Act::Say(v) => { if debug { eprintln!("claude voice: {} said {v}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis()) } line(&v) }
                 Act::Fail(e) => failed = Some(e),
             } }
             if let Some(e) = failed { break Err(e) }

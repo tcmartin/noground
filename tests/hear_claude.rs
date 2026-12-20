@@ -49,17 +49,35 @@ fn said(a: &[Act]) -> Vec<serde_json::Value> { a.iter().filter_map(|a| if let Ac
     let talk = |t: &str| Screen { ready: true, recording: true, text: t.into(), ..Default::default() };
     d.tick(&talk(""), 0, Some(0));
     assert_eq!(said(&d.tick(&talk("Open the"), 100, Some(0))), [json!({"draft": "Open the"})]);
-    assert_eq!(said(&d.tick(&talk("Open the settings."), 300, Some(0))), [json!({"draft": "Open the settings."})]);
-    // The speech service closed the sentence: it goes 300 ms later, however loud the room is.
+    // The speech service closed the sentence: noground gets it as final at once, without waiting for it to be sent.
+    assert_eq!(said(&d.tick(&talk("Open the settings."), 300, Some(0))), [json!({"draft": "Open the settings."}), json!({"final": "Open the settings."})]);
+    // It is sent 300 ms later, however loud the room is, to clear the box.
     assert!(keys(&d.tick(&talk("Open the settings."), 550, Some(0))).is_empty());
     assert_eq!(keys(&d.tick(&talk("Open the settings."), 600, Some(0))), [SPACE]);
     // While the hook has not answered, nothing else is pressed.
     assert!(d.tick(&talk("Open the settings."), 800, Some(700)).is_empty());
-    assert_eq!(said(&d.heard("Open the settings.")), [json!({"final": "Open the settings."})]);
+    assert!(said(&d.heard("Open the settings.")).is_empty(), "already passed on");
     // The refused message comes back into the box: it is cleared, then the microphone goes back on.
     let back = Screen { ready: true, text: "Open the settings.".into(), ..Default::default() };
     assert_eq!(keys(&d.tick(&back, 1300, Some(800))), [CLEAR]);
     assert_eq!(keys(&d.tick(&Screen { ready: true, ..Default::default() }, 1400, Some(900))), [SPACE]);
+}
+
+#[test] fn words_after_a_finished_sentence_are_new_words() {
+    let mut d = Driver::default();
+    let talk = |t: &str| Screen { ready: true, recording: true, text: t.into(), ..Default::default() };
+    d.tick(&talk(""), 0, Some(0));
+    assert_eq!(said(&d.tick(&talk("Open the settings."), 100, Some(0))), [json!({"draft": "Open the settings."}), json!({"final": "Open the settings."})]);
+    // The user goes on before the box is sent: only the new words count, and they wait for their own ending.
+    assert_eq!(said(&d.tick(&talk("Open the settings. Then turn"), 200, Some(0))), [json!({"draft": "Then turn"})]);
+    assert_eq!(said(&d.tick(&talk("Open the settings. Then turn on dark mode."), 400, Some(0))), [json!({"draft": "Then turn on dark mode."}), json!({"final": "Then turn on dark mode."})]);
+    assert_eq!(keys(&d.tick(&talk("Open the settings. Then turn on dark mode."), 700, Some(0))), [SPACE]);
+    assert!(said(&d.heard("Open the settings. Then turn on dark mode.")).is_empty());
+    // A sentence without its own ending is still given by the hook, without the part already passed on.
+    let mut d = Driver::default();
+    d.tick(&talk("Open the settings."), 0, None);
+    d.tick(&talk("Open the settings. And scroll"), 100, None);
+    assert_eq!(said(&d.heard("Open the settings. And scroll down")), [json!({"final": "And scroll down"})]);
 }
 
 #[test] fn half_a_sentence_waits_for_a_long_pause_in_a_quiet_room() {
@@ -91,7 +109,7 @@ fn said(a: &[Act]) -> Vec<serde_json::Value> { a.iter().filter_map(|a| if let Ac
 #[test] fn a_send_with_no_answer_is_given_up_after_four_seconds() {
     let mut d = Driver::default();
     let talk = Screen { ready: true, recording: true, text: "Hello there.".into(), ..Default::default() };
-    d.tick(&talk, 0, None);
+    assert_eq!(said(&d.tick(&talk, 0, None)).len(), 3, "ready, draft and final");
     assert_eq!(keys(&d.tick(&talk, 300, None)), [SPACE]);
     let empty = Screen { ready: true, ..Default::default() };
     assert!(keys(&d.tick(&empty, 4200, None)).is_empty());
