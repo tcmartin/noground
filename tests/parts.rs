@@ -441,3 +441,27 @@ fn the_model_is_told_not_to_redo_steps_and_to_act_on_words_as_they_come() {
     assert!(p.contains("Never redo a step only to check it"));
     assert!(p.contains("while the user is still talking"));
 }
+
+#[test]
+fn open_starts_an_app_by_name_and_never_a_path() {
+    let mut p = Parser::default();
+    let l = p.feed(b"open Calculator\nopen Google Chrome\n");
+    assert_eq!(l, [Line::Act(Action::Open("Calculator".into())), Line::Act(Action::Open("Google Chrome".into()))]);
+    for bad in ["open /bin/sh\n", "open ../x\n", "open https://x.com\n", "open -a Terminal\n"] { assert!(matches!(Parser::default().feed(bad.as_bytes()).as_slice(), [Line::Bad(_)]), "{bad}"); }
+    assert!(Action::Open("Calculator".into()).is_input());
+    assert_eq!(Action::Open("Calculator".into()).encode(), "open Calculator");
+    assert!(noground::launch::same("calculator", "Calculator.app") && noground::launch::same("Google Chrome", "googlechrome") && !noground::launch::same("Mail", "Maps"));
+    assert!(include_str!("../src/prompt.txt").contains("open Calculator"));
+    // Seen live: the wait for the app ran its full 3 s because this line was misread.
+    assert_eq!(noground::launch::front_name("\"Calculator\" ASN:0x0-0x79ac9a5: (in front) \n    bundleID=[ NULL ]").as_deref(), Some("Calculator"));
+}
+
+#[test]
+fn open_follows_the_app_list() {
+    let t = Target::default();
+    let anyone = Policy::default();
+    assert_eq!(decide(&Action::Open("Terminal".into()), &t, &anyone), Verdict::Allow);
+    let only = Policy { apps: vec!["Calculator".into()], ..Policy::default() };
+    assert_eq!(decide(&Action::Open("calculator".into()), &t, &only), Verdict::Allow);
+    assert!(matches!(decide(&Action::Open("Mail".into()), &t, &only), Verdict::Refuse(_)));
+}

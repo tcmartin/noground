@@ -74,6 +74,7 @@ impl X11 {
             Raw::Scroll(_, dy, dx) => { for n in [(*dy < 0, 4), (*dy > 0, 5), (*dx < 0, 6), (*dx > 0, 7)].into_iter().filter(|n| n.0).map(|n| n.1) { self.fake(BUTTON_PRESS_EVENT, n, 0.0, 0.0)?; self.fake(BUTTON_RELEASE_EVENT, n, 0.0, 0.0)? } Ok(()) }
             Raw::Key { chord, down } => self.chord(chord, *down),
             Raw::Text(t) => { for ch in t.chars() { self.press(sym(ch), true)?; self.press(sym(ch), false)?; std::thread::sleep(Duration::from_millis(1)) } Ok(()) }
+            Raw::Open(n) => { crate::launch::open(n); Ok(()) }
             Raw::Sleep(_) => Ok(()),
         }
     }

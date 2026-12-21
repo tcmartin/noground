@@ -108,6 +108,7 @@ impl Platform for Mac {
         Raw::Scroll(p, dy, dx) => ng_scroll(p.x, p.y, *dy, *dx),
         Raw::Key { chord: k, down } => ng_key(c(&k.key).as_ptr(), *down, k.cmd as i32 | (k.ctrl as i32) << 1 | (k.alt as i32) << 2 | (k.shift as i32) << 3 | (k.fun as i32) << 4),
         Raw::Text(t) => ng_text(c(t).as_ptr()),
+        Raw::Open(n) => { crate::launch::open(n); }
         Raw::Sleep(_) => {}
     } } }
     fn probe(&self, at: Option<Pt>) -> Target {

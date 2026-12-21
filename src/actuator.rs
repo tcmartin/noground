@@ -4,7 +4,7 @@ use crate::{grammar::{Action, Chord}, vision::Pt};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Raw { Move(Pt, bool), Down(Pt, u8, u8), Up(Pt, u8, u8), Scroll(Pt, i32, i32), Key { chord: Chord, down: bool }, Text(String), Sleep(u64) }
+pub enum Raw { Move(Pt, bool), Down(Pt, u8, u8), Up(Pt, u8, u8), Scroll(Pt, i32, i32), Key { chord: Chord, down: bool }, Text(String), Open(String), Sleep(u64) }
 
 /// Published by the scheduler and by the thread that watches the user. An older epoch means "do not post".
 #[derive(Default)]
@@ -38,6 +38,7 @@ pub fn plan(a: &Action, pts: &[Pt], hold_ms: u64) -> Vec<Raw> {
             // A long hold is many short waits, so letting go never has to wait for the end of it.
             if c.hold == 0 { v.push(Sleep(hold_ms)) } else { let mut left = c.hold as u64; while left > 0 { let n = left.min(10); v.push(Sleep(n)); left -= n } }
             v.extend([Key { chord: c.clone(), down: false }, Sleep(hold_ms)]) } },
+        Action::Open(n) => v.push(Open(n.clone())),
         Action::Type(t) => {
             let key = |k: &str| Chord { cmd: false, ctrl: false, alt: false, shift: false, fun: false, key: k.into(), times: 1, hold: 0 };
             let mut run = String::new();

@@ -21,6 +21,7 @@ g123456654321     drag from the first point to the last; add more points to foll
 s123456+3         scroll down 3 notches with the pointer at that point; -3 scrolls up
 k cmd+s           press a key or chord. Several in order: k up left up. Named keys: enter tab esc space backspace delete up down left right home end pgup pgdn f1 to f12. Repeat: k down*5. Hold a key down for 300 ms: k space~300 (at most 3000)
 t some text       type the rest of the line exactly. Write \n for Enter, \t for Tab, \\ for a backslash.
+open Calculator   start an app by its name, or bring it to the front if it is open, and wait until it is in front. Much faster than Spotlight or the Dock: lines after it go straight to that app.
 z123456           look closer: move the sharp crop there and get a new image
 w                 wait for the screen to change (w 800 waits 800 ms)
 until 123456      wait until the area around that point changes

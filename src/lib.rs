@@ -14,5 +14,6 @@ pub mod text;
 pub mod ears;
 pub mod hear_codex;
 pub mod hear_claude;
+pub mod launch;
 pub mod camera;
 pub mod watch;

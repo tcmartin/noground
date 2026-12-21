@@ -141,6 +141,11 @@ pub fn decide(a: &Action, t: &Target, p: &Policy) -> Verdict {
 /// Every rule, including the ones that would ask. `decide` turns the asking off unless the user wants it.
 pub fn classify(a: &Action, t: &Target, p: &Policy) -> Verdict {
     use Action::*;
+    // Opening an app touches nothing in it. With --apps, only those apps may be opened.
+    if let Open(n) = a {
+        if !p.apps.is_empty() && !p.apps.iter().any(|x| crate::launch::same(x, n)) { return Verdict::Refuse(format!("only {} may be used", p.apps.join(", "))) }
+        return Verdict::Allow
+    }
     if let Keys(k) = a {
         if let Some(what) = k.iter().find_map(session_key) { return Verdict::Refuse(format!("that shortcut would {what}; only the user may do that")) }
     }

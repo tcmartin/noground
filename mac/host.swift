@@ -636,9 +636,27 @@ let codes: [String: CGKeyCode] = ["a":0,"s":1,"d":2,"f":3,"h":4,"g":5,"z":6,"x":
     if [123,124,125,126].contains(c) { f.insert(.maskNumericPad) }
     e?.flags = f; post(e)
 }
+/// The US key for a character, and whether it needs Shift. Sent along with the character, because some apps
+/// (Calculator, games) go by the key and ignore the character.
+let shifted: [Character: String] = ["*":"8","+":"=","!":"1","@":"2","#":"3","$":"4","%":"5","^":"6","&":"7","(":"9",")":"0","_":"-","{":"[","}":"]","|":"\\",":":";","\"":"'","<":",",">":".","?":"/","~":"`"]
+func keyFor(_ ch: Character) -> (CGKeyCode, Bool)? {
+    guard ch.isASCII else { return nil }
+    if ch == " " { return codes["space"].map { ($0, false) } }
+    if let b = shifted[ch], let c = codes[b] { return (c, true) }
+    if ch.isUppercase, let c = codes[String(ch).lowercased()] { return (c, true) }
+    return codes[String(ch)].map { ($0, false) }
+}
 @_cdecl("ng_text") public func ng_text(_ s: UnsafePointer<CChar>) {
-    let u = Array(String(cString: s).utf16)
-    for d in [true, false] { let e = CGEvent(keyboardEventSource: Host.me.source, virtualKey: 0, keyDown: d); e?.flags = []; e?.keyboardSetUnicodeString(stringLength: u.count, unicodeString: u); post(e) }
+    let text = String(cString: s)
+    var run: [UInt16] = []
+    func send(_ u: [UInt16], _ code: CGKeyCode, _ shift: Bool) {
+        for d in [true, false] { let e = CGEvent(keyboardEventSource: Host.me.source, virtualKey: code, keyDown: d); e?.flags = shift ? .maskShift : []; e?.keyboardSetUnicodeString(stringLength: u.count, unicodeString: u); post(e) }
+    }
+    func flush() { if !run.isEmpty { send(run, 0, false); run = [] } }
+    for ch in text {
+        if let (code, shift) = keyFor(ch) { flush(); send(Array(String(ch).utf16), code, shift) } else { run += Array(String(ch).utf16) }
+    }
+    flush()
 }
 var axSilent = false // the app did not answer in time, which is not the same as having nothing to say
 func attr(_ e: AXUIElement, _ k: String) -> CFTypeRef? { var v: CFTypeRef?; let r = AXUIElementCopyAttributeValue(e, k as CFString, &v); if r == .cannotComplete { axSilent = true }; return r == .success ? v : nil }
