@@ -217,6 +217,8 @@ const NAMED: &[&str] = &["enter", "tab", "esc", "space", "backspace", "delete", 
     "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12"];
 
 fn chord(s: &str) -> Option<Chord> {
+    // "*" and "+" also mark repeats and modifiers, so on their own they are the keys themselves.
+    let s = match s { "*" => "star", "+" => "plus", s => s };
     let (s, times) = match s.split_once('*') { Some((a, n)) => (a, num(n).filter(|n| (1..=100).contains(n))?), None => (s, 1) };
     let (s, hold) = match s.split_once('~') { Some((a, n)) => (a, num(n).filter(|n| (1..=3000).contains(n))?), None => (s, 0) };
     let mut c = Chord { cmd: false, ctrl: false, alt: false, shift: false, fun: false, key: String::new(), times, hold };

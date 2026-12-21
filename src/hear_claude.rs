@@ -84,7 +84,13 @@ pub struct Driver { seen: String, changed: u64, tapped: u64, sent: Option<u64>, 
     given: String }
 
 /// The words after the part already passed on.
-fn after<'a>(t: &'a str, given: &str) -> &'a str { if given.is_empty() { t } else { t.strip_prefix(given).unwrap_or(t).trim() } }
+fn after(t: &str, given: &str) -> String {
+    if given.is_empty() { return t.to_string() }
+    // Compared word by word, ignoring case and punctuation, which can differ between the screen and the sent message.
+    let words = |s: &str| s.split_whitespace().map(|w| w.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<String>()).collect::<Vec<_>>();
+    let (tw, gw) = (words(t), words(given));
+    if tw.len() >= gw.len() && tw[..gw.len()] == gw[..] { t.split_whitespace().skip(gw.len()).collect::<Vec<_>>().join(" ") } else { t.to_string() }
+}
 
 impl Driver {
     /// `quiet`: how long the room has been quiet, or None when no sound comes in.
@@ -97,10 +103,10 @@ impl Driver {
         // Words were sent: wait for the hook to hand them over (a few seconds at most).
         if let Some(t) = self.sent { if now < t + 4000 { return out } self.sent = None; self.given.clear() }
         if s.recording {
-            if s.text.is_empty() { self.seen.clear(); self.given.clear(); return out }
+            if s.text.is_empty() { self.seen.clear(); return out }
             if s.text != self.seen {
                 self.seen = s.text.clone(); self.changed = now;
-                let new = after(&s.text, &self.given).to_string();
+                let new = after(&s.text, &self.given);
                 if new.is_empty() { return out }
                 out.push(Act::Say(json!({"draft": new})));
                 // The speech service closed the sentence: noground may act on it now, without waiting for it to be sent.
@@ -127,7 +133,7 @@ impl Driver {
     pub fn heard(&mut self, text: &str) -> Vec<Act> {
         self.sent = None;
         self.last = text.to_string();
-        let t = after(text.trim(), &self.given).to_string();
+        let t = after(text.trim(), &self.given);
         self.given.clear();
         if t.is_empty() { return vec![] } // all of it was passed on already
         vec![Act::Say(json!({"final": t}))]

@@ -7,7 +7,7 @@ use std::{io::{BufRead, BufReader, Read, Write}, process::{Child, ChildStdin, Co
 
 /// Turns what was heard into events. Pure, so every rule here is tested.
 #[derive(Default)]
-pub struct Meaning { draft: Option<String> }
+pub struct Meaning { draft: Option<String>, last: Option<String> }
 
 /// Phrases that close noground altogether, said on their own.
 /// Speech services often hear the name as two words.
@@ -29,6 +29,8 @@ impl Meaning {
         }
         let Some(t) = line["final"].as_str().filter(|t| !plain(t).is_empty()) else { return vec![] };
         let k = plain(t);
+        // The same long sentence twice in a row is one sentence heard twice. A short one ("next") may be meant twice.
+        if self.last.replace(k.clone()).as_deref() == Some(k.as_str()) && self.draft.is_none() && k.split(' ').count() >= 4 { return vec![] }
         let drafted = self.draft.take();
         if drafted.is_none() {
             if k.split(' ').count() <= 3 && k.split(' ').any(|w| w == "stop") { return vec![Event::Stop] }

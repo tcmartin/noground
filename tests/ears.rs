@@ -41,3 +41,11 @@ fn codex_is_built_in_and_runs_as_a_child_of_noground() {
     // An explicit choice other than codex never asks Codex anything.
     assert_eq!(noground::ears::pick("whisper", "parakeet"), ["whisper"]);
 }
+
+#[test] fn the_same_sentence_twice_counts_once() {
+    let mut m = Meaning::default();
+    assert_eq!(m.of(&json!({"final": "Open the calculator app."}), 0), [Steer("Open the calculator app.".into())]);
+    assert!(m.of(&json!({"final": "open the Calculator app"}), 0).is_empty());
+    assert_eq!(m.of(&json!({"final": "Next."}), 0), [Steer("Next.".into())]);
+    assert_eq!(m.of(&json!({"final": "Next."}), 0), [Steer("Next.".into())], "a short command said twice is meant twice");
+}

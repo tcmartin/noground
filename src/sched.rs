@@ -48,7 +48,7 @@ pub enum Verdict { Allow, Confirm(String), Refuse(String) }
 pub enum Event {
     Prepare,                                   // open a session before there is a task, so the first reply is fast
     Task(String), Steer(String),
-    Draft(String), Commit,                     // words still being spoken: think about them now, act only once they are final
+    Draft(String), Commit,                     // words still being spoken: act on them now; more words in the same sentence are added as they come
     Resume, UserInput, Stop, Yes(u32), No(u32),
     Changed,                                   // something on the screen moved
     News,                                      // ...and it is something that does not always move
@@ -92,8 +92,11 @@ impl Default for Cfg { fn default() -> Self { Cfg { warm_at: 30, retire_at: 40, 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct State {
     pub mode: Mode, pub epoch: u32, pub slots: [Slot; 2], pub active: usize, pub cfg: Cfg,
-    pub held: bool, pub queue: VecDeque<Act>, pub exec: Option<(Act, Phase)>, pub armed: Option<u32>, pub rules: Vec<Rule>, pub memory: Memory,
-    drafted: Option<(String, bool)>, parser: Parser, next_id: u32, free: bool, acted: bool, ended: bool, dirty: bool, news: bool, changed_at: Ms, acted_at: Ms, sent_at: Ms,
+    pub queue: VecDeque<Act>, pub exec: Option<(Act, Phase)>, pub armed: Option<u32>, pub rules: Vec<Rule>, pub memory: Memory,
+    drafted: Option<(String, bool)>,
+    /// The user said more since the model last looked, so it may not finish yet.
+    unseen: bool,
+    parser: Parser, next_id: u32, free: bool, acted: bool, ended: bool, dirty: bool, news: bool, changed_at: Ms, acted_at: Ms, sent_at: Ms,
     next: Next, gap: Ms, got: u32, ran: u32, pending: Vec<String>, fresh_slot: bool, frame: u32, rules_from: u32, startled: Option<Ms>, doubted: u8,
     // Stuck loops. `wrote`: this turn's lines so far. `prev`: the last turn's lines, if that turn can count as a repeat.
     // `same`: how many turns in a row repeated the one before. `calm`: looks since the screen last changed (up to 3).
@@ -105,11 +108,20 @@ pub struct State {
     user_at: Ms,
 }
 
+/// `new` is `old` with more words after it. The last word of `old` may have been cut short or heard differently.
+pub fn extends(new: &str, old: &str) -> bool {
+    let w = |s: &str| s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect::<Vec<_>>();
+    let (n, o) = (w(new), w(old));
+    if o.is_empty() || n.len() < o.len() { return false }
+    let k = o.len() - 1;
+    n[..k] == o[..k] && (n[k] == o[k] || n[k].starts_with(&o[k]))
+}
+
 impl State {
     pub fn new(cfg: Cfg) -> Self {
         let s = Slot { st: St::Cold, epoch: 0, used: 0, since: 0 };
         State { mode: Mode::Idle, epoch: 1, slots: [s.clone(), s], active: 0, cfg, queue: VecDeque::new(), exec: None, armed: None, rules: vec![], memory: Memory::default(),
-            held: false, drafted: None, parser: Parser::default(), next_id: 0, free: false, acted: false, ended: true, dirty: false, news: false, changed_at: 0, acted_at: 0, sent_at: 0,
+            drafted: None, unseen: false, parser: Parser::default(), next_id: 0, free: false, acted: false, ended: true, dirty: false, news: false, changed_at: 0, acted_at: 0, sent_at: 0,
             next: Next::Now, gap: GAP_MIN, got: 0, ran: 0, pending: vec![], fresh_slot: true, frame: 0, rules_from: 0, startled: None, doubted: 0,
             wrote: vec![], prev: vec![], same: 0, calm: 0, wary: false, judged: false, refused: 0, allowed: false, user_at: 0 }
     }
@@ -154,19 +166,40 @@ impl State {
         use Event::*;
         match ev {
             Prepare => if self.slots[self.active].st == St::Cold { self.spawn(self.active, now, out) },
-            Draft(t) => {
-                // A longer version of the same sentence replaces the earlier one.
-                let task = match self.drafted.take() {
-                    Some((old, task)) if self.held => { self.memory.standing.retain(|s| *s != old); self.pending.retain(|p| *p != format!("USER: {old}")); task }
-                    _ => matches!(self.mode, Mode::Idle | Mode::Stop),
-                };
-                self.on(if task { Task(t.clone()) } else { Steer(t.clone()) }, now, out);
-                self.held = true;
-                self.drafted = Some((t, task));
-            }
-            Commit => { self.held = false; self.drafted = None }
+            Draft(t) => match self.drafted.take() {
+                // The same sentence with more words: the model hears them on its next look, and nothing it is doing stops.
+                Some((old, task)) if extends(&t, &old) && matches!(self.mode, Mode::Run | Mode::Ask | Mode::Confirm(_)) => {
+                    if task { self.memory.task = t.clone(); self.pending.retain(|p| !p.starts_with("TASK: ")); self.pending.push(format!("TASK: {t}")) }
+                    else {
+                        for s in self.memory.standing.iter_mut() { if *s == old { *s = t.clone() } }
+                        self.pending.retain(|p| *p != format!("USER: {old}")); self.pending.push(format!("USER: {t}"));
+                    }
+                    self.unseen = true;
+                    self.drafted = Some((t, task));
+                }
+                // The speech service changed earlier words of the task: the model goes on with the new words, and hears
+                // what already ran, since it may have run while the user was still talking.
+                Some((_, true)) if matches!(self.mode, Mode::Run | Mode::Ask | Mode::Confirm(_)) => {
+                    self.memory.task = t.clone();
+                    self.pending.retain(|p| !p.starts_with("TASK: "));
+                    self.pending.push(format!("TASK: {t}"));
+                    self.cancel(Some("the user's words changed; TASK is what they said".into()), now, out);
+                    self.mode = Mode::Run;
+                    self.unseen = true;
+                    self.drafted = Some((t, true));
+                }
+                // A new sentence: start from these words.
+                prev => {
+                    let task = match prev {
+                        Some((old, task)) => { self.memory.standing.retain(|s| *s != old); self.pending.retain(|p| *p != format!("USER: {old}")); task }
+                        None => matches!(self.mode, Mode::Idle | Mode::Stop),
+                    };
+                    self.on(if task { Task(t.clone()) } else { Steer(t.clone()) }, now, out);
+                    self.drafted = Some((t, task));
+                }
+            },
+            Commit => self.drafted = None,
             Task(t) => {
-                self.held = false;
                 if self.mode != Mode::Idle { self.cancel(None, now, out) }
                 self.memory = Memory { task: t.clone(), ..Default::default() };
                 self.pending = vec![format!("TASK: {t}")];
@@ -177,7 +210,7 @@ impl State {
                 out.push(Effect::Halt(false));
             }
             Steer(t) if matches!(self.mode, Mode::Idle | Mode::Stop) => self.on(Task(t), now, out),
-            Steer(t) => if { self.held = false; self.refused = 0; matches!(self.mode, Mode::Run | Mode::Ask | Mode::Confirm(_) | Mode::Takeover) } {
+            Steer(t) => if { self.refused = 0; matches!(self.mode, Mode::Run | Mode::Ask | Mode::Confirm(_) | Mode::Takeover) } {
                 self.memory.standing.push(t.clone());
                 self.cancel(Some(format!("USER: {t}")), now, out);
                 self.mode = Mode::Run;
@@ -185,12 +218,12 @@ impl State {
             // The user's own mouse or keys: step aside at once, and carry on by ourselves once they have been still for HANDBACK.
             UserInput => if matches!(self.mode, Mode::Run | Mode::Ask | Mode::Confirm(_)) {
                 self.cancel(Some("the user took the mouse or keyboard, then handed it back".into()), now, out);
-                (self.held, self.drafted) = (false, None);
+                self.drafted = None;
                 self.mode = Mode::Takeover;
                 self.user_at = now;
             } else if self.mode == Mode::Takeover { self.user_at = now },
             Resume => if self.mode == Mode::Takeover { self.mode = Mode::Run; self.next = Next::Now },
-            Stop => { (self.held, self.drafted) = (false, None); self.cancel(None, now, out); self.mode = Mode::Stop; self.pending.clear(); out.push(Effect::Halt(true)) }
+            Stop => { self.drafted = None; self.cancel(None, now, out); self.mode = Mode::Stop; self.pending.clear(); out.push(Effect::Halt(true)) }
             Yes(id) => if self.mode == Mode::Confirm(id) {
                 if let Some((a, p @ Phase::Confirming)) = &mut self.exec { if a.id == id && a.epoch == self.epoch { *p = Phase::Injecting; let a = a.clone(); self.got_through(&a); out.push(Effect::Inject(a)) } }
                 self.mode = Mode::Run;
@@ -199,7 +232,7 @@ impl State {
             Changed => { self.dirty = true; self.changed_at = now; self.stirred() }
             News => { self.news = true; self.dirty = true; self.stirred() }
             // Rules, a reflex and `free` all mean that large changes are expected.
-            Surprise { late } => if { self.stirred(); self.mode == Mode::Run && !self.held && !self.free && self.rules.is_empty() && self.armed.is_none() } {
+            Surprise { late } => if { self.stirred(); self.mode == Mode::Run && !self.free && self.rules.is_empty() && self.armed.is_none() } {
                 let lines = self.exec.is_some() || !self.queue.is_empty();
                 let thinking = self.slots[self.active].st == St::Busy && self.slots[self.active].epoch == self.epoch;
                 if lines { self.cancel(Some(format!("did {}/{}: something new appeared on the screen, so the rest of your lines did not run. Deal with it first if it is in the way, then carry on from where you stopped", self.ran, self.got)), now, out) }
@@ -265,7 +298,7 @@ impl State {
                 self.exec = Some((a, Phase::Checking));
             },
             // A rule may act only between the model's own lines, and only if it is still switched on.
-            Fired { epoch, rule } => if self.mode == Mode::Run && epoch == self.epoch && !self.held && self.exec.is_none() && self.queue.is_empty() {
+            Fired { epoch, rule } => if self.mode == Mode::Run && epoch == self.epoch && self.exec.is_none() && self.queue.is_empty() {
                 if let Some(r) = self.rules.iter_mut().find(|r| r.id == rule) {
                     r.fired += 1;
                     let action = r.act.clone();
@@ -326,7 +359,7 @@ impl State {
         }
     }
 
-    /// The screen moved: repeats from before this are not stuck, and held lines may run.
+    /// The screen moved: repeats from before this are not stuck.
     fn stirred(&mut self) { self.calm = 0; self.wary = false }
 
     fn got_through(&mut self, a: &Act) { if a.rule == 0 && !a.reflex { (self.allowed, self.refused) = (true, 0) } }
@@ -356,7 +389,7 @@ impl State {
 
     /// Starts whatever can start now: the next action, a new turn, or a standby session.
     fn pump(&mut self, now: Ms, out: &mut Vec<Effect>) {
-        while self.mode == Mode::Run && self.exec.is_none() && !self.held && !self.wary {
+        while self.mode == Mode::Run && self.exec.is_none() && !self.wary {
             let Some(a) = self.queue.pop_front() else { break };
             debug_assert_eq!(a.epoch, self.epoch);
             if a.action.is_input() { out.push(Effect::Check(a.clone())); self.exec = Some((a, Phase::Checking)); break }
@@ -367,6 +400,8 @@ impl State {
                 Action::Wait(Some(n)) => self.next = Next::At(now + n as Ms),
                 Action::Until(p, n) => { out.push(Effect::WatchUntil(p, n)); self.next = Next::Until(now + n as Ms) }
                 Action::Ask(t) => { self.memory.recent.push_back(format!("ask {t}")); self.mode = Mode::Ask; out.push(Effect::Ask(t)) }
+                // The user said more after this turn was sent: the model must read it before it can be done.
+                Action::Done(_) if self.unseen => { self.ran -= 1; self.got -= 1; self.next = Next::Now; self.pending.push("the user said more since your last look (see TASK). Do that too before you write done".into()) }
                 // "Done" in the same reply as the last action is a guess: the result has not been seen yet. Look once before believing it.
                 Action::Done(_) if self.acted && self.doubted < 2 => { self.doubted += 1; self.ran -= 1; self.got -= 1; self.next = Next::Settle; self.pending.push("you wrote done before seeing the result. If this picture shows that everything asked for worked, write done again. If not, fix it".into()) }
                 Action::Done(t) => { self.mode = Mode::Idle; self.queue.clear(); self.drop_rules(out); if self.armed.take().is_some() { out.push(Effect::Disarm) } out.push(Effect::Finished(t)) }
@@ -407,7 +442,7 @@ impl State {
         for p in self.pending.drain(..) { if !(whole && p.starts_with("TASK: ")) { st += "\n"; st += &p } }
         if whole { st = format!("{}\n{st}", self.handoff()) }
         self.slots[a] = Slot { st: St::Busy, epoch: self.epoch, used: self.slots[a].used + 1, since: now };
-        self.news = false;
+        (self.news, self.unseen) = (false, false);
         (self.fresh_slot, self.dirty, self.free, self.acted, self.ended, self.got, self.ran, self.sent_at, self.next) = (false, false, false, false, false, 0, 0, now, Next::Settle);
         out.push(Effect::Send { slot: a, epoch: self.epoch, status: st });
     }

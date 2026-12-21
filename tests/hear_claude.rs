@@ -153,3 +153,12 @@ fn said(a: &[Act]) -> Vec<serde_json::Value> { a.iter().filter_map(|a| if let Ac
     assert_eq!(noground::ears::pick("claude", "parakeet"), ["claude", "parakeet"]);
     assert!(noground::ears::engine_command("claude").unwrap().ends_with("' hear-claude"));
 }
+
+#[test] fn a_sentence_already_passed_on_is_not_passed_on_again() {
+    let mut d = Driver::default();
+    let talk = |t: &str| Screen { ready: true, recording: true, text: t.into(), ..Default::default() };
+    d.tick(&talk("Open the calculator app and work out 9 times 7."), 0, None);
+    // Seen live: after the send the box is empty for a moment, and the hook's copy differs in case.
+    d.tick(&talk(""), 350, None);
+    assert!(said(&d.heard("Open the Calculator app and work out 9 times 7.")).is_empty());
+}

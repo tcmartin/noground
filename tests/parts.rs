@@ -386,3 +386,58 @@ fn a_plain_wait_looks_again_soon_when_nothing_is_watching() {
     let gap = sends[1] - sends[0];
     assert!(gap <= 3_050, "looked again only after {gap} ms: {sends:?}");
 }
+
+#[test]
+fn spoken_words_are_acted_on_as_they_come() {
+    use noground::sched::*;
+    let mut s = State::new(Cfg::default());
+    let mut all = vec![];
+    fn go(s: &mut State, all: &mut Vec<Effect>, e: Event, t: Ms) -> Vec<Effect> { let o = s.step(e, t); all.extend(o.clone()); o }
+    go(&mut s, &mut all, Event::Draft("Open the calculator".into()), 0);
+    go(&mut s, &mut all, Event::Warm(0), 10);
+    assert!(all.iter().any(|f| matches!(f, Effect::Send { status, .. } if status.contains("Open the calculator"))), "the first words start the task");
+    // The model's reply to the first words runs at once, while the user is still talking.
+    let o = go(&mut s, &mut all, Event::Delta(0, b"100100\n".to_vec()), 500);
+    assert!(o.iter().any(|f| matches!(f, Effect::Check(_))), "{o:?}");
+    // More words in the same sentence: nothing in flight is stopped.
+    let o = go(&mut s, &mut all, Event::Draft("Open the calculator app and work out 9 times 7.".into()), 600);
+    assert!(!o.iter().any(|f| matches!(f, Effect::Interrupt(_) | Effect::Epoch(_) | Effect::Halt(_))), "{o:?}");
+    go(&mut s, &mut all, Event::Commit, 600);
+    // The model says done before it has read the rest: it is told to read it, and the next turn carries the whole sentence.
+    go(&mut s, &mut all, Event::Delta(0, b"done\n".to_vec()), 700);
+    let Some(id) = all.iter().rev().find_map(|f| if let Effect::Check(a) = f { Some(a.id) } else { None }) else { panic!() };
+    go(&mut s, &mut all, Event::Checked { act: id, fresh: true, verdict: Verdict::Allow }, 710);
+    go(&mut s, &mut all, Event::Done(id), 720);
+    go(&mut s, &mut all, Event::End(0, true), 730);
+    for t in (740..3000).step_by(20) { go(&mut s, &mut all, Event::Tick, t); go(&mut s, &mut all, Event::Changed, t); }
+    assert!(!all.iter().any(|f| matches!(f, Effect::Finished(_))), "not done before reading every word");
+    assert!(all.iter().any(|f| matches!(f, Effect::Send { status, .. } if status.contains("TASK: Open the calculator app and work out 9 times 7."))));
+}
+
+#[test]
+fn words_the_speech_service_changes_start_over() {
+    use noground::sched::*;
+    assert!(extends("open the calculator app", "open the calc") && !extends("close the tab", "open the"));
+    let mut s = State::new(Cfg::default());
+    s.step(Event::Draft("open the mail".into()), 0);
+    s.step(Event::Warm(0), 10);
+    s.step(Event::Delta(0, b"k cmd+space\n".to_vec()), 50);
+    let o = s.step(Event::Draft("open the map".into()), 100);
+    assert!(o.iter().any(|f| matches!(f, Effect::Epoch(_))), "{o:?}");
+    assert_eq!(s.memory.task, "open the map");
+}
+
+#[test]
+fn a_bare_star_or_plus_is_that_key() {
+    let mut p = Parser::default();
+    let l = p.feed(b"k *\nk +\nk star*2\n");
+    let keys: Vec<String> = l.iter().filter_map(|l| if let Line::Act(Action::Keys(k)) = l { Some(format!("{}x{}", k[0].key, k[0].times)) } else { None }).collect();
+    assert_eq!(keys, ["starx1", "plusx1", "starx2"], "{l:?}");
+}
+
+#[test]
+fn the_model_is_told_not_to_redo_steps_and_to_act_on_words_as_they_come() {
+    let p = include_str!("../src/prompt.txt");
+    assert!(p.contains("Never redo a step only to check it"));
+    assert!(p.contains("while the user is still talking"));
+}

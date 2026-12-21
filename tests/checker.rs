@@ -4,7 +4,7 @@ use std::collections::{HashSet, VecDeque};
 
 /// What the outside world knows. It only produces events that could really happen, plus late ones for dead actions.
 #[derive(Clone, PartialEq, Eq, Hash)]
-struct World { s: State, now: Ms, sent: [Option<(u32, u8)>; 2], checks: Vec<(u32, bool, bool)>, inject: Vec<u32>, yes: Vec<u32>, done: Vec<u32>, asked: Vec<u32>, fresh: Vec<u32>, halted: bool, held: bool, talking: bool, warm: [bool; 2], last: u32, rules: Vec<(u32, bool, Action)>, spent: Vec<u32>, looked: Ms, blind: bool, guesses: u8, loose: bool, task: u32,
+struct World { s: State, now: Ms, sent: [Option<(u32, u8)>; 2], checks: Vec<(u32, bool, bool)>, inject: Vec<u32>, yes: Vec<u32>, done: Vec<u32>, asked: Vec<u32>, fresh: Vec<u32>, halted: bool, held: bool, unseen: bool, warm: [bool; 2], last: u32, rules: Vec<(u32, bool, Action)>, spent: Vec<u32>, looked: Ms, blind: bool, guesses: u8, loose: bool, task: u32,
     /// Looks since the screen last changed (up to 3); whether one of the model's lines was checked since the last look;
     /// the task ended as stuck; turns in a row where every action was refused; whether a model line got through this turn.
     calm: u8, tried: bool, stuck: bool, refusals: u8, allowed: bool }
@@ -21,6 +21,7 @@ fn events(w: &World) -> Vec<(String, E, World)> {
     add("steer".into(), E::Steer("x".into()), &|_| {});
     add("draft".into(), E::Draft("half a".into()), &|_| {});
     add("longer draft".into(), E::Draft("half a sentence".into()), &|_| {});
+    add("changed draft".into(), E::Draft("other words".into()), &|_| {});
     add("commit".into(), E::Commit, &|_| {});
     add("task".into(), E::Task("t".into()), &|_| {});
     add("changed".into(), E::Changed, &|_| {});
@@ -58,13 +59,13 @@ fn events(w: &World) -> Vec<(String, E, World)> {
 fn apply(mut w: World, e: E) -> Result<World, String> {
     match e { E::UserInput if w.s.mode != Mode::Idle && w.s.mode != Mode::Stop => w.held = true, E::Resume | E::Task(_) | E::Steer(_) | E::Draft(_) => w.held = false, E::Stop => { w.halted = true; w.held = false } _ => {} }
     if matches!(e, E::Task(_) | E::Steer(_) | E::Draft(_)) { w.halted = false } // either way the user gave a new instruction
-    match e { E::Draft(_) => w.talking = true, E::Commit | E::Task(_) | E::Steer(_) | E::Stop => w.talking = false, E::UserInput if matches!(w.s.mode, Mode::Run | Mode::Ask | Mode::Confirm(_)) => w.talking = false, _ => {} }
+    if matches!(e, E::Draft(_)) { w.unseen = true } // the model has not read these words until its next turn is sent
     let (before, armed) = (w.s.epoch, w.s.armed);
     if matches!(e, E::Task(_)) || matches!(e, E::Steer(_) | E::Draft(_)) && matches!(w.s.mode, Mode::Idle | Mode::Stop) { (w.blind, w.guesses) = (false, 0) }
     if let (E::Done(id), Some((a, Phase::Injecting))) = (&e, &w.s.exec) { if a.id == *id && a.epoch != w.s.epoch && a.epoch >= w.task && a.rule == 0 && !a.reflex { w.loose = true } }
     if matches!(e, E::Task(_) | E::Stop) || matches!(e, E::Steer(_) | E::Draft(_)) && matches!(w.s.mode, Mode::Idle | Mode::Stop) { w.loose = false }
     let anew = matches!(e, E::Task(_) | E::Stop) || matches!(e, E::Steer(_) | E::Draft(_)) && matches!(w.s.mode, Mode::Idle | Mode::Stop);
-    let lines = matches!(e, E::Surprise { .. }) && w.s.mode == Mode::Run && !w.s.held && w.s.rules.is_empty() && w.s.armed.is_none() && w.s.queue.iter().any(|a| !a.free);
+    let lines = matches!(e, E::Surprise { .. }) && w.s.mode == Mode::Run && w.s.rules.is_empty() && w.s.armed.is_none() && w.s.queue.iter().any(|a| !a.free);
     let ended = if let E::End(i, _) = &e { Some(*i) } else { None };
     if matches!(e, E::Changed | E::News | E::Surprise { .. }) { w.calm = 0 }
     if matches!(e, E::Task(_) | E::Steer(_) | E::Draft(_)) { w.refusals = 0 }
@@ -87,7 +88,7 @@ fn apply(mut w: World, e: E) -> Result<World, String> {
             if w.held { return Err(format!("I4 the user has control, yet {f:?}")) }
         }
         if w.stuck && matches!(f, F::Inject(_) | F::Check(_) | F::Arm { .. } | F::Finished(_) | F::Send { .. } | F::Rule(_)) { return Err(format!("J2 kept going after it ended as stuck: {f:?}")) }
-        if w.talking && matches!(f, F::Inject(_) | F::Check(_) | F::Arm { .. } | F::Finished(_) | F::Stuck(_) | F::AskConfirm(..)) { return Err(format!("I19 acted while the user was still talking: {f:?}")) }
+        if w.unseen && matches!(f, F::Finished(_)) { return Err("I19 finished before reading everything the user said".into()) }
         match f {
             F::Rule(a) => { let Action::When { once, act, .. } = a.action else { return Err("not a rule".into()) }; w.rules.push((a.id, once, *act)) }
             F::DropRules => { let ids: Vec<u32> = w.rules.iter().map(|r| r.0).collect(); w.rules.clear(); w.spent = ids.into_iter().take(1).collect() }
@@ -123,6 +124,7 @@ fn apply(mut w: World, e: E) -> Result<World, String> {
                 w.loose = false;
                 if epoch != w.s.epoch || w.sent[slot].is_some() { return Err("sent a turn to a session that is still answering".into()) }
                 if !w.inject.is_empty() { return Err("looked at the screen in the middle of an action".into()) }
+                w.unseen = false;
                 w.sent[slot] = Some((u32::MAX, 0)); w.looked = w.now; (w.calm, w.tried, w.allowed) = ((w.calm + 1).min(3), false, false); if w.blind { w.guesses = (w.guesses + 1).min(3) } w.blind = false;
             }
             F::Spawn(i, _) => w.warm[i] = true,
@@ -150,7 +152,7 @@ fn apply(mut w: World, e: E) -> Result<World, String> {
 
 fn start() -> World {
     let cfg = Cfg { warm_at: 1, retire_at: 2, rotate: true, gap_max: GAP_MAX, stateless: false };
-    World { s: State::new(cfg), now: 0, sent: [None, None], checks: vec![], inject: vec![], yes: vec![], done: vec![], asked: vec![], fresh: vec![], halted: false, held: false, talking: false, warm: [false; 2], last: 0, rules: vec![], spent: vec![], looked: 0, blind: false, guesses: 0, loose: false, task: 0, calm: 0, tried: false, stuck: false, refusals: 0, allowed: false }
+    World { s: State::new(cfg), now: 0, sent: [None, None], checks: vec![], inject: vec![], yes: vec![], done: vec![], asked: vec![], fresh: vec![], halted: false, held: false, unseen: false, warm: [false; 2], last: 0, rules: vec![], spent: vec![], looked: 0, blind: false, guesses: 0, loose: false, task: 0, calm: 0, tried: false, stuck: false, refusals: 0, allowed: false }
 }
 
 fn depth() -> usize { std::env::var("NG_DEPTH").ok().and_then(|d| d.parse().ok()).unwrap_or(if cfg!(debug_assertions) { 6 } else { 8 }) }
