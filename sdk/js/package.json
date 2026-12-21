@@ -1,6 +1,6 @@
 {
   "name": "noground",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "Fast, low-cost computer use for any model, in any sandbox. The TypeScript SDK for noground.",
   "license": "MIT",
   "type": "module",

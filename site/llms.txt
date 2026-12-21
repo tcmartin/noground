@@ -2,7 +2,7 @@
 
 > noground lets a frontier model use a computer in real time. It shows the model a small picture of the screen about once a second and runs what the model writes back, line by line, as the words arrive. Open source, MIT license.
 
-Facts as of December 20, 2026. Latest release: v0.7.0.
+Facts as of December 20, 2026. Latest release: v0.8.0.
 
 ## What it is
 
@@ -18,7 +18,11 @@ One line on Mac or Linux. It downloads the release from GitHub and checks it aga
 
     curl -fsSL https://tcmartin.github.io/noground/install.sh | sh
 
-Set NOGROUND_VERSION=v0.7.0 to pin a release. On a Mac it installs ~/Applications/noground.app. On Linux it installs ~/.local/bin/noground. Release files: noground-mac.dmg, noground-mac.zip, noground-linux-x86_64.tar.gz, noground-linux-aarch64.tar.gz, noground-x86_64-unknown-linux-musl (the static agent the SDKs put into sandboxes), SHA256SUMS.
+Set NOGROUND_VERSION=v0.8.0 to pin a release. On a Mac it installs ~/Applications/noground.app. On Linux it installs ~/.local/bin/noground. Release files: noground-mac.dmg, noground-mac.zip, noground-linux-x86_64.tar.gz, noground-linux-aarch64.tar.gz, noground-x86_64-unknown-linux-musl (the static agent the SDKs put into sandboxes), SHA256SUMS.
+
+## Since v0.8.0
+
+noground hears you through Claude Code's own voice dictation on your Claude login when Claude Code is installed: no API key, nothing else to install, ready in a few seconds. It acts on your words as you say them: the first words start the task, more words reach the model on its next look without stopping it, and a sentence counts as final the moment Claude's speech service ends it. The model can write `open Calculator` to start an app and have it in front in about half a second. Typed text now reaches apps that go by key codes, such as Calculator. Live on a Mac: "open the Calculator app and work out 319 times 4" was done 7.6 seconds after the sentence ended. Codex voice is still available with --ears codex.
 
 ## Since v0.7.0
 

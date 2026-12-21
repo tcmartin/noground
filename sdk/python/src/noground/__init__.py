@@ -4,7 +4,7 @@ The model writes short action lines instead of tool calls, and each line runs th
 sandbox, next to the screen. See https://github.com/tcmartin/noground
 """
 
-__version__ = "0.7.0"
+__version__ = "0.8.0"
 
 from .computer import Computer, Result  # noqa: E402
 from .models import Anthropic, Model, ModelError, OpenAI, Usage  # noqa: E402
